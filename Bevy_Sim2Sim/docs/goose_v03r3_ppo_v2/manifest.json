@@ -1,0 +1,116 @@
+{
+  "schema": "goose-v03r3-v2-runtime-manifest-v1",
+  "generated_utc": "2026-12-12T09:27:46Z",
+  "artifacts_root": "/home/ethan/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v2_20261211",
+  "abi_version": 2,
+  "control_hz": 50,
+  "transition_blend_ticks": 4,
+  "transition_max_delta_rad": 0.12,
+  "all_verified": false,
+  "skills": {
+    "walk": {
+      "name": "walk",
+      "onnx_path": "/home/ethan/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v2_20261211/walk/stage2_terrain_v41/actor_00012.onnx",
+      "sha256": "e87ba91ea96ec8a133cce85de10c5db405f746e2bc624a26cd69a6d3b544962a",
+      "status": "fallback_wip",
+      "verified": false,
+      "source": "walk/stage2_terrain_v41/actor_00012.onnx",
+      "policy_json": "/home/ethan/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v2_20261211/walk/stage2_terrain_v41/policy_00012.json",
+      "phase_hz": 1.2,
+      "clock_mode": "cyclic",
+      "abi": "v2_266",
+      "squat_manifest": null,
+      "notes": "Omni-walk + full-height stand fallback pending Wave 1 walk_final.json"
+    },
+    "run": {
+      "name": "run",
+      "onnx_path": "/home/ethan/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v2_20261211/run/iter32_24v_final_cpu/locomotion_run.onnx",
+      "sha256": "72cdaf8f325cec838c3e758fbb96d4ebc68cb4092efa7ac8c01da34e8220b306",
+      "status": "verified",
+      "verified": true,
+      "source": "eval:run_final.json (pass=true)",
+      "policy_json": "/home/ethan/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v2_20261211/run/iter32_24v_final_cpu/policy_locomotion_run.json",
+      "phase_hz": 1.85,
+      "clock_mode": "cyclic",
+      "abi": "v2_266",
+      "squat_manifest": null,
+      "notes": "Verified 235/240 blind PASS anti-race-walk running policy"
+    },
+    "brood_squat": {
+      "name": "brood_squat",
+      "onnx_path": "/home/ethan/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_20261202/squat_phase_ppo_round2/actor.onnx",
+      "sha256": "05bf11f03331200bcb017478a0f8f7b506bb0571bd623fc7b7b197dd024d1e06",
+      "status": "verified",
+      "verified": true,
+      "source": "squat_phase_release",
+      "policy_json": "/home/ethan/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_20261202/squat_phase_ppo_round2/policy.json",
+      "phase_hz": 0.0,
+      "clock_mode": "phase_spline_11s",
+      "abi": "squat_phase_v1",
+      "squat_manifest": "/home/ethan/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_20261202/squat_phase_release/release.json",
+      "notes": "Verified 96/96 PASS finite brood-squat phase actor"
+    },
+    "standup": {
+      "name": "standup",
+      "onnx_path": "/home/ethan/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v2_20261211/standup/ppo_4dir_noninv_v16/actor_best.onnx",
+      "sha256": "65d1fc6cfbac22476fdc64eb0463c89ad9bc483256aeb832731eaa8a0e570429",
+      "status": "fallback_wip",
+      "verified": false,
+      "source": "standup/ppo_4dir_noninv_v16/actor_best.onnx",
+      "policy_json": "/home/ethan/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v2_20261211/standup/ppo_4dir_noninv_v16/policy_best.json",
+      "phase_hz": 0.0,
+      "clock_mode": "fixed_non_cyclic",
+      "abi": "v2_266",
+      "squat_manifest": null,
+      "notes": "4-direction non-inverted standup fallback pending Wave 1 standup_final.json"
+    },
+    "pickup": {
+      "name": "pickup",
+      "onnx_path": "/home/ethan/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v2_20261211/pickup/iter12_v50_bc_ready/bc_actor.onnx",
+      "sha256": "0e725e4564b3abb1df3240861b5512d92829e8984778158b396d9448ae593c8e",
+      "status": "fallback_wip",
+      "verified": false,
+      "source": "pickup/iter12_v50_bc_ready/bc_actor.onnx",
+      "policy_json": "/home/ethan/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v2_20261211/pickup/iter12_v50_bc_ready/bc_policy.json",
+      "phase_hz": 0.0,
+      "clock_mode": "fixed_non_cyclic",
+      "abi": "v2_266",
+      "squat_manifest": null,
+      "notes": "7/7 BC-CHECK verified v50 CF pickup warmstart fallback pending Wave 1 pickup_final.json"
+    }
+  },
+  "candidates": {
+    "walk": [
+      {
+        "path": "/home/ethan/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v2_20261211/walk/stage1_stately_v6/actor.onnx",
+        "sha256": "aeb06c13dfff7a21fbcd028677570e8daf3bebaaa4c37b0916a9dc46dca68a74",
+        "notes": "stage1_stately_v6 training candidate (not yet blind-verified; pass --walk-onnx to test)"
+      },
+      {
+        "path": "/home/ethan/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v2_20261211/walk/stage2_terrain_v41/actor_00012.onnx",
+        "sha256": "e87ba91ea96ec8a133cce85de10c5db405f746e2bc624a26cd69a6d3b544962a",
+        "notes": "stage2_terrain_v41 actor_00012 omni-walk + full-height stop fallback"
+      }
+    ],
+    "run": [],
+    "standup": [
+      {
+        "path": "/home/ethan/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v2_20261211/standup/ppo_4dir_noninv_v16/actor_best.onnx",
+        "sha256": "65d1fc6cfbac22476fdc64eb0463c89ad9bc483256aeb832731eaa8a0e570429",
+        "notes": "ppo_4dir_noninv_v16 actor_best (4/4 directions smoke-tested)"
+      }
+    ],
+    "pickup": [
+      {
+        "path": "/home/ethan/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v2_20261211/pickup/iter12_v50_bc_ready/bc_actor.onnx",
+        "sha256": "0e725e4564b3abb1df3240861b5512d92829e8984778158b396d9448ae593c8e",
+        "notes": "iter12_v50_bc_ready 7/7 BC-CHECK verified warmstart fallback"
+      },
+      {
+        "path": "/home/ethan/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v2_20261211/pickup/iter11_cf_pickup/bc_actor.onnx",
+        "sha256": "82789db697893fb0f50bff0c10fdd62e9533b9a181b2fe4a50636c09a31fc6ad",
+        "notes": "iter11_cf_pickup bc_actor warmstart fallback"
+      }
+    ]
+  }
+}

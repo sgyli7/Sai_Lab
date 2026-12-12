@@ -1,0 +1,804 @@
+{
+  "physics_dt_s": 0.005,
+  "substeps": 4,
+  "rom_gate_rad": 0.001,
+  "beak_closed_pad_gap_mm": 1.2183574149560172e-06,
+  "beak_axis_summary": {
+    "axis": 5,
+    "joint": "beak_input_rotor",
+    "armature": 0.0004,
+    "M_ii": 0.00040822772547964564,
+    "kp": 20.0,
+    "kd": 0.25,
+    "dof_damping": 0.001,
+    "frictionloss": 0.03,
+    "range": [
+      -1.4982586645399691,
+      0.0
+    ],
+    "kd_dt_over_M_ii": 3.0620164236305047,
+    "max_abs_eig_5ms": 2.9399454312516915,
+    "gain_20ms_4substeps": 74.70627427013822,
+    "stable_200hz": false,
+    "cf_implicit_kd_max_abs_eig": 0.49542211685113324,
+    "cf_armature_002_max_abs_eig": 0.6136961221758385
+  },
+  "joint_stability_table": [
+    {
+      "axis": 0,
+      "joint": "neck_yaw",
+      "armature": 0.001,
+      "M_ii": 0.023019178431089787,
+      "kp": 25.0,
+      "kd": 0.4,
+      "dof_damping": 0.01,
+      "frictionloss": 0.05,
+      "range": [
+        -0.5,
+        0.5
+      ],
+      "kd_dt_over_M_ii": 0.08688407390329764,
+      "max_abs_eig_5ms": 0.9545348836340598,
+      "gain_20ms_4substeps": 0.8301703486296536,
+      "stable_200hz": true,
+      "cf_implicit_kd_max_abs_eig": 0.9582412426464568,
+      "cf_armature_002_max_abs_eig": 0.956466849217778
+    },
+    {
+      "axis": 1,
+      "joint": "neck_pitch",
+      "armature": 0.002,
+      "M_ii": 0.11102551730071782,
+      "kp": 80.0,
+      "kd": 1.2,
+      "dof_damping": 0.015,
+      "frictionloss": 0.08,
+      "range": [
+        -0.46,
+        1.0
+      ],
+      "kd_dt_over_M_ii": 0.05404163066179389,
+      "max_abs_eig_5ms": 0.9722755713035673,
+      "gain_20ms_4substeps": 0.8936294988498918,
+      "stable_200hz": true,
+      "cf_implicit_kd_max_abs_eig": 0.9737153039032578,
+      "cf_armature_002_max_abs_eig": 0.9722755713035673
+    },
+    {
+      "axis": 2,
+      "joint": "neck_mid_pitch",
+      "armature": 0.002,
+      "M_ii": 0.060301663087606365,
+      "kp": 80.0,
+      "kd": 1.2,
+      "dof_damping": 0.015,
+      "frictionloss": 0.08,
+      "range": [
+        -0.45,
+        0.2
+      ],
+      "kd_dt_over_M_ii": 0.09949974333681626,
+      "max_abs_eig_5ms": 0.9483573448953591,
+      "gain_20ms_4substeps": 0.8088873588628044,
+      "stable_200hz": true,
+      "cf_implicit_kd_max_abs_eig": 0.9531405297586956,
+      "cf_armature_002_max_abs_eig": 0.9483573448953591
+    },
+    {
+      "axis": 3,
+      "joint": "head_pitch",
+      "armature": 0.0004,
+      "M_ii": 0.014459184666899874,
+      "kp": 20.0,
+      "kd": 0.25,
+      "dof_damping": 0.01,
+      "frictionloss": 0.03,
+      "range": [
+        -1.6,
+        0.5
+      ],
+      "kd_dt_over_M_ii": 0.08645024106106854,
+      "max_abs_eig_5ms": 0.9541496640944952,
+      "gain_20ms_4substeps": 0.8288310395824756,
+      "stable_200hz": true,
+      "cf_implicit_kd_max_abs_eig": 0.9578665996413789,
+      "cf_armature_002_max_abs_eig": 0.95880169765083
+    },
+    {
+      "axis": 4,
+      "joint": "head_roll",
+      "armature": 2e-05,
+      "M_ii": 0.0008242195174236985,
+      "kp": 2.0,
+      "kd": 0.025,
+      "dof_damping": 0.01,
+      "frictionloss": 0.006,
+      "range": [
+        -0.6,
+        0.4
+      ],
+      "kd_dt_over_M_ii": 0.15165862656433854,
+      "max_abs_eig_5ms": 0.894327369990878,
+      "gain_20ms_4substeps": 0.6397143434256712,
+      "stable_200hz": true,
+      "cf_implicit_kd_max_abs_eig": 0.9082198571183618,
+      "cf_armature_002_max_abs_eig": 0.9688587444607327
+    },
+    {
+      "axis": 5,
+      "joint": "beak_input_rotor",
+      "armature": 0.0004,
+      "M_ii": 0.00040822772547964564,
+      "kp": 20.0,
+      "kd": 0.25,
+      "dof_damping": 0.001,
+      "frictionloss": 0.03,
+      "range": [
+        -1.4982586645399691,
+        0.0
+      ],
+      "kd_dt_over_M_ii": 3.0620164236305047,
+      "max_abs_eig_5ms": 2.9399454312516915,
+      "gain_20ms_4substeps": 74.70627427013822,
+      "stable_200hz": false,
+      "cf_implicit_kd_max_abs_eig": 0.49542211685113324,
+      "cf_armature_002_max_abs_eig": 0.6136961221758385
+    },
+    {
+      "axis": 6,
+      "joint": "right_hip_yaw",
+      "armature": 0.0,
+      "M_ii": 0.049311377510078,
+      "kp": 25.0,
+      "kd": 0.04000000000000001,
+      "dof_damping": 0.01,
+      "frictionloss": 0.05,
+      "range": [
+        -0.55,
+        0.25
+      ],
+      "kd_dt_over_M_ii": 0.004055859116065559,
+      "max_abs_eig_5ms": 0.9974644412311915,
+      "gain_20ms_4substeps": 0.9898962741106989,
+      "stable_200hz": true,
+      "cf_implicit_kd_max_abs_eig": 0.9974746861782007,
+      "cf_armature_002_max_abs_eig": 0.9975632958879167
+    },
+    {
+      "axis": 7,
+      "joint": "right_hip_roll",
+      "armature": 0.0,
+      "M_ii": 0.1272544837164743,
+      "kp": 120.0,
+      "kd": 0.2,
+      "dof_damping": 0.02,
+      "frictionloss": 0.15,
+      "range": [
+        -0.19,
+        0.44
+      ],
+      "kd_dt_over_M_ii": 0.007858269278967185,
+      "max_abs_eig_5ms": 0.9956719797317576,
+      "gain_20ms_4substeps": 0.982799985548825,
+      "stable_200hz": true,
+      "cf_implicit_kd_max_abs_eig": 0.9957057717204119,
+      "cf_armature_002_max_abs_eig": 0.9957390401176561
+    },
+    {
+      "axis": 8,
+      "joint": "right_hip_pitch",
+      "armature": 0.03,
+      "M_ii": 0.16790310666810768,
+      "kp": 120.0,
+      "kd": 0.2,
+      "dof_damping": 0.02,
+      "frictionloss": 0.15,
+      "range": [
+        -2.85,
+        1.2
+      ],
+      "kd_dt_over_M_ii": 0.005955815945542268,
+      "max_abs_eig_5ms": 0.9967208746831709,
+      "gain_20ms_4substeps": 0.9869478737880485,
+      "stable_200hz": true,
+      "cf_implicit_kd_max_abs_eig": 0.9967403091620958,
+      "cf_armature_002_max_abs_eig": 0.9967208746831709
+    },
+    {
+      "axis": 9,
+      "joint": "right_knee_pitch",
+      "armature": 0.03,
+      "M_ii": 0.0807163263894159,
+      "kp": 120.0,
+      "kd": 0.2,
+      "dof_damping": 0.02,
+      "frictionloss": 0.15,
+      "range": [
+        0.0,
+        1.99
+      ],
+      "kd_dt_over_M_ii": 0.01238906730189256,
+      "max_abs_eig_5ms": 0.9931711276840005,
+      "gain_20ms_4substeps": 0.9729630400765449,
+      "stable_200hz": true,
+      "cf_implicit_kd_max_abs_eig": 0.9932548769891613,
+      "cf_armature_002_max_abs_eig": 0.9931711276840005
+    },
+    {
+      "axis": 10,
+      "joint": "right_ankle_pitch",
+      "armature": 0.02357424,
+      "M_ii": 0.029510470864342577,
+      "kp": 100.0,
+      "kd": 0.15000000000000002,
+      "dof_damping": 0.02,
+      "frictionloss": 0.8,
+      "range": [
+        -0.91,
+        0.61
+      ],
+      "kd_dt_over_M_ii": 0.025414708001363105,
+      "max_abs_eig_5ms": 0.9855424589643547,
+      "gain_20ms_4substeps": 0.9434119148143616,
+      "stable_200hz": true,
+      "cf_implicit_kd_max_abs_eig": 0.9859021600852443,
+      "cf_armature_002_max_abs_eig": 0.9855424589643547
+    },
+    {
+      "axis": 11,
+      "joint": "right_ankle_roll",
+      "armature": 0.0015733000000000001,
+      "M_ii": 0.0021925824865027463,
+      "kp": 60.0,
+      "kd": 0.1,
+      "dof_damping": 0.015,
+      "frictionloss": 0.1,
+      "range": [
+        -0.4363323129985824,
+        0.4363323129985824
+      ],
+      "kd_dt_over_M_ii": 0.22804159162901977,
+      "max_abs_eig_5ms": 0.863959479947859,
+      "gain_20ms_4substeps": 0.5571517480852377,
+      "stable_200hz": true,
+      "cf_implicit_kd_max_abs_eig": 0.8900772146820898,
+      "cf_armature_002_max_abs_eig": 0.8868963356448986
+    },
+    {
+      "axis": 12,
+      "joint": "left_hip_yaw",
+      "armature": 0.0,
+      "M_ii": 0.04940503474224933,
+      "kp": 25.0,
+      "kd": 0.04000000000000001,
+      "dof_damping": 0.01,
+      "frictionloss": 0.05,
+      "range": [
+        -0.25,
+        0.55
+      ],
+      "kd_dt_over_M_ii": 0.004048170415088637,
+      "max_abs_eig_5ms": 0.9974692491273679,
+      "gain_20ms_4substeps": 0.9899153599155674,
+      "stable_200hz": true,
+      "cf_implicit_kd_max_abs_eig": 0.9974794553366552,
+      "cf_armature_002_max_abs_eig": 0.9975677365258577
+    },
+    {
+      "axis": 13,
+      "joint": "left_hip_roll",
+      "armature": 0.0,
+      "M_ii": 0.1275538762746193,
+      "kp": 120.0,
+      "kd": 0.2,
+      "dof_damping": 0.02,
+      "frictionloss": 0.15,
+      "range": [
+        -0.44,
+        0.19
+      ],
+      "kd_dt_over_M_ii": 0.007839824466384955,
+      "max_abs_eig_5ms": 0.9956821524482271,
+      "gain_20ms_4substeps": 0.9828401509809082,
+      "stable_200hz": true,
+      "cf_implicit_kd_max_abs_eig": 0.9957157863885404,
+      "cf_armature_002_max_abs_eig": 0.9957489003923281
+    },
+    {
+      "axis": 14,
+      "joint": "left_hip_pitch",
+      "armature": 0.03,
+      "M_ii": 0.16821441306200313,
+      "kp": 120.0,
+      "kd": 0.2,
+      "dof_damping": 0.02,
+      "frictionloss": 0.15,
+      "range": [
+        -1.2,
+        2.85
+      ],
+      "kd_dt_over_M_ii": 0.005944793800941446,
+      "max_abs_eig_5ms": 0.9967269495565911,
+      "gain_20ms_4substeps": 0.9869719352414462,
+      "stable_200hz": true,
+      "cf_implicit_kd_max_abs_eig": 0.9967463123063988,
+      "cf_armature_002_max_abs_eig": 0.9967269495565911
+    },
+    {
+      "axis": 15,
+      "joint": "left_knee_pitch",
+      "armature": 0.03,
+      "M_ii": 0.08081791775211788,
+      "kp": 120.0,
+      "kd": 0.2,
+      "dof_damping": 0.02,
+      "frictionloss": 0.15,
+      "range": [
+        -1.99,
+        0.0
+      ],
+      "kd_dt_over_M_ii": 0.012373493747601464,
+      "max_abs_eig_5ms": 0.9931797306796802,
+      "gain_20ms_4substeps": 0.9729967523154774,
+      "stable_200hz": true,
+      "cf_implicit_kd_max_abs_eig": 0.9932632703917424,
+      "cf_armature_002_max_abs_eig": 0.9931797306796802
+    },
+    {
+      "axis": 16,
+      "joint": "left_ankle_pitch",
+      "armature": 0.02357424,
+      "M_ii": 0.029509473457647255,
+      "kp": 100.0,
+      "kd": 0.15000000000000002,
+      "dof_damping": 0.02,
+      "frictionloss": 0.8,
+      "range": [
+        -0.61,
+        0.91
+      ],
+      "kd_dt_over_M_ii": 0.02541556700686033,
+      "max_abs_eig_5ms": 0.9855419683841952,
+      "gain_20ms_4substeps": 0.943410036381554,
+      "stable_200hz": true,
+      "cf_implicit_kd_max_abs_eig": 0.9859016936141295,
+      "cf_armature_002_max_abs_eig": 0.9855419683841952
+    },
+    {
+      "axis": 17,
+      "joint": "left_ankle_roll",
+      "armature": 0.0015733000000000001,
+      "M_ii": 0.0021936082344068135,
+      "kp": 60.0,
+      "kd": 0.1,
+      "dof_damping": 0.015,
+      "frictionloss": 0.1,
+      "range": [
+        -0.4363323129985824,
+        0.4363323129985824
+      ],
+      "kd_dt_over_M_ii": 0.22793495764534635,
+      "max_abs_eig_5ms": 0.8640258306981847,
+      "gain_20ms_4substeps": 0.5573229213690302,
+      "stable_200hz": true,
+      "cf_implicit_kd_max_abs_eig": 0.8901204539343498,
+      "cf_armature_002_max_abs_eig": 0.8869421227145895
+    }
+  ],
+  "empty_stiction_boundary": [
+    {
+      "case": "EXACT_200HZ_delta_-0.00270",
+      "delta": -0.0027,
+      "implicit_kd": false,
+      "armature": 0.0004,
+      "end_qb": -0.3675758379621677,
+      "max_abs_qd": 0.39827493732378205,
+      "max_rom_excess": 0.0,
+      "max_beak_rom_excess": 0.0
+    },
+    {
+      "case": "EXACT_200HZ_delta_-0.00275",
+      "delta": -0.00275,
+      "implicit_kd": false,
+      "armature": 0.0004,
+      "end_qb": -0.29306959624151235,
+      "max_abs_qd": 21.88923428267555,
+      "max_rom_excess": 0.06281619501718794,
+      "max_beak_rom_excess": 0.06281619501718794
+    },
+    {
+      "case": "EXACT_200HZ_delta_-0.00400_clipped",
+      "delta": -0.004,
+      "implicit_kd": false,
+      "armature": 0.0004,
+      "end_qb": -1.4984475042657637,
+      "max_abs_qd": 16.76028912424754,
+      "max_rom_excess": 0.06149068784839651,
+      "max_beak_rom_excess": 0.06149068784839651
+    },
+    {
+      "case": "CF_IMPLICIT_KD_step_-0.65",
+      "delta": -0.65,
+      "implicit_kd": true,
+      "armature": 0.0004,
+      "end_qb": -0.0005322310905779038,
+      "max_abs_qd": 14.227643472885891,
+      "max_rom_excess": 6.895194801801488e-06,
+      "max_beak_rom_excess": 6.895194801801488e-06
+    },
+    {
+      "case": "CF_ARMATURE_0.002_step_-0.65",
+      "delta": -0.65,
+      "implicit_kd": false,
+      "armature": 0.002,
+      "end_qb": -0.0005321733551504749,
+      "max_abs_qd": 12.010352065870508,
+      "max_rom_excess": 0.05499681780960825,
+      "max_beak_rom_excess": 0.05499681780960825
+    }
+  ],
+  "unified_targets_ppo_probe": [
+    {
+      "config": "EXACT_200HZ",
+      "ppo_beak_std": 0.05,
+      "max_rom_excess": 0.2554306642107642,
+      "max_beak_rom_excess": 0.2554306642107642,
+      "max_abs_qd": 55.71116947380369,
+      "end_qb": 0.052723652353957505,
+      "passes_rom_gate_0001": false
+    },
+    {
+      "config": "EXACT_200HZ",
+      "ppo_beak_std": 0.004,
+      "max_rom_excess": 0.2554306642107642,
+      "max_beak_rom_excess": 0.2554306642107642,
+      "max_abs_qd": 55.71116947380369,
+      "end_qb": 0.05485959188121565,
+      "passes_rom_gate_0001": false
+    },
+    {
+      "config": "CF_IMPLICIT_KD",
+      "ppo_beak_std": 0.05,
+      "max_rom_excess": 0.0,
+      "max_beak_rom_excess": 0.0,
+      "max_abs_qd": 13.840924074500217,
+      "end_qb": -0.003875507278201518,
+      "passes_rom_gate_0001": true
+    },
+    {
+      "config": "CF_ARMATURE_0.002",
+      "ppo_beak_std": 0.05,
+      "max_rom_excess": 0.05654541989753869,
+      "max_beak_rom_excess": 0.05654541989753869,
+      "max_abs_qd": 11.948965220910388,
+      "end_qb": -0.003981859906390797,
+      "passes_rom_gate_0001": false
+    }
+  ],
+  "cargo_pinch_counterfactuals": [
+    {
+      "config": "EXACT_200HZ",
+      "kind": "standard",
+      "dq_close": 0.0018,
+      "total_ticks": 180,
+      "max_pad_force_n": [
+        17.36066587519253,
+        1.3540894592455037
+      ],
+      "dual_ticks": 0,
+      "max_rom_excess": 0.0632947460973511,
+      "max_beak_rom_excess": 0.0632947460973511,
+      "min_qb": -0.7491358315777288,
+      "max_qb": 0.0632947460973511,
+      "max_abs_qd": 14.998287736040659,
+      "end_cargo_z_m": 0.008979785419454211,
+      "passes_rom_gate_0001": false
+    },
+    {
+      "config": "EXACT_200HZ",
+      "kind": "standard",
+      "dq_close": 0.0025,
+      "total_ticks": 180,
+      "max_pad_force_n": [
+        8.524194337411265,
+        10.305611099180185
+      ],
+      "dual_ticks": 1,
+      "max_rom_excess": 0.08067759519334365,
+      "max_beak_rom_excess": 0.08067759519334365,
+      "min_qb": -1.5542738631987767,
+      "max_qb": 0.08067759519334365,
+      "max_abs_qd": 19.903277736247375,
+      "end_cargo_z_m": 0.01597978528921187,
+      "passes_rom_gate_0001": false
+    },
+    {
+      "config": "EXACT_200HZ",
+      "kind": "blue",
+      "dq_close": 0.0018,
+      "total_ticks": 120,
+      "max_pad_force_n": [
+        3.3180910534219734,
+        2.914058585234304
+      ],
+      "dual_ticks": 5,
+      "max_rom_excess": 0.13680361504615202,
+      "max_beak_rom_excess": 0.13680361504615202,
+      "min_qb": -1.6350622795861212,
+      "max_qb": -0.1045100945779693,
+      "max_abs_qd": 27.23785141527256,
+      "end_cargo_z_m": 0.005973060606967332,
+      "passes_rom_gate_0001": false
+    },
+    {
+      "config": "EXACT_200HZ",
+      "kind": "blue",
+      "dq_close": 0.0025,
+      "total_ticks": 120,
+      "max_pad_force_n": [
+        3.3175674553436054,
+        2.9160431683629673
+      ],
+      "dual_ticks": 3,
+      "max_rom_excess": 0.08766606553434864,
+      "max_beak_rom_excess": 0.08766606553434864,
+      "min_qb": -1.5859247300743178,
+      "max_qb": -0.2363488121417719,
+      "max_abs_qd": 20.767998952109767,
+      "end_cargo_z_m": 0.005973060607004862,
+      "passes_rom_gate_0001": false
+    },
+    {
+      "config": "EXACT_200HZ",
+      "kind": "red",
+      "dq_close": 0.0018,
+      "total_ticks": 120,
+      "max_pad_force_n": [
+        33.6170308655358,
+        30.93784685818022
+      ],
+      "dual_ticks": 7,
+      "max_rom_excess": 0.0589741290571173,
+      "max_beak_rom_excess": 0.0589741290571173,
+      "min_qb": -1.5572327935970864,
+      "max_qb": -0.006800956108903389,
+      "max_abs_qd": 16.90581756343626,
+      "end_cargo_z_m": 0.006025462802597522,
+      "passes_rom_gate_0001": false
+    },
+    {
+      "config": "EXACT_200HZ",
+      "kind": "red",
+      "dq_close": 0.0025,
+      "total_ticks": 120,
+      "max_pad_force_n": [
+        33.7251181783903,
+        30.992727848040303
+      ],
+      "dual_ticks": 8,
+      "max_rom_excess": 0.15938651788360514,
+      "max_beak_rom_excess": 0.15938651788360514,
+      "min_qb": -1.6576451824235743,
+      "max_qb": 0.03013851214202507,
+      "max_abs_qd": 29.456650040605737,
+      "end_cargo_z_m": 0.006025462802599276,
+      "passes_rom_gate_0001": false
+    },
+    {
+      "config": "CF_IMPLICIT_KD",
+      "kind": "standard",
+      "dq_close": 0.0025,
+      "total_ticks": 180,
+      "max_pad_force_n": [
+        5.202773208783706,
+        6.579425117807765
+      ],
+      "dual_ticks": 80,
+      "max_rom_excess": 0.0,
+      "max_beak_rom_excess": 0.0,
+      "min_qb": -0.33852322749435776,
+      "max_qb": -0.25996899739175616,
+      "max_abs_qd": 0.4002513220942565,
+      "end_cargo_z_m": 0.00897978212158185,
+      "passes_rom_gate_0001": true
+    },
+    {
+      "config": "CF_IMPLICIT_KD",
+      "kind": "standard",
+      "dq_close": 0.02,
+      "total_ticks": 180,
+      "max_pad_force_n": [
+        29.179704035143622,
+        34.12762396034153
+      ],
+      "dual_ticks": 177,
+      "max_rom_excess": 0.0,
+      "max_beak_rom_excess": 0.0,
+      "min_qb": -0.2617434626260082,
+      "max_qb": -0.00869167496595923,
+      "max_abs_qd": 1.0519189506987154,
+      "end_cargo_z_m": 0.6023772846998146,
+      "passes_rom_gate_0001": true
+    },
+    {
+      "config": "CF_IMPLICIT_KD",
+      "kind": "blue",
+      "dq_close": 0.0025,
+      "total_ticks": 120,
+      "max_pad_force_n": [
+        11.515656272451908,
+        12.300516944510024
+      ],
+      "dual_ticks": 86,
+      "max_rom_excess": 0.0,
+      "max_beak_rom_excess": 0.0,
+      "min_qb": -0.20994408419109248,
+      "max_qb": -0.14642540134311877,
+      "max_abs_qd": 1.9997394603621523,
+      "end_cargo_z_m": 0.024521966187197812,
+      "passes_rom_gate_0001": true
+    },
+    {
+      "config": "CF_IMPLICIT_KD",
+      "kind": "blue",
+      "dq_close": 0.02,
+      "total_ticks": 120,
+      "max_pad_force_n": [
+        12.3595472314658,
+        9.233600561808986
+      ],
+      "dual_ticks": 10,
+      "max_rom_excess": 0.0,
+      "max_beak_rom_excess": 0.0,
+      "min_qb": -0.16987625805207315,
+      "max_qb": -0.00016141665517125007,
+      "max_abs_qd": 0.8708803791043015,
+      "end_cargo_z_m": 0.005973060607207916,
+      "passes_rom_gate_0001": true
+    },
+    {
+      "config": "CF_IMPLICIT_KD",
+      "kind": "red",
+      "dq_close": 0.0025,
+      "total_ticks": 120,
+      "max_pad_force_n": [
+        54.14952506131935,
+        50.04039683515835
+      ],
+      "dual_ticks": 120,
+      "max_rom_excess": 0.0,
+      "max_beak_rom_excess": 0.0,
+      "min_qb": -0.4159771007380895,
+      "max_qb": -0.16987625805207315,
+      "max_abs_qd": 2.7243199519533468,
+      "end_cargo_z_m": 0.6055369078752597,
+      "passes_rom_gate_0001": true
+    },
+    {
+      "config": "CF_IMPLICIT_KD",
+      "kind": "red",
+      "dq_close": 0.02,
+      "total_ticks": 120,
+      "max_pad_force_n": [
+        51.434048610842616,
+        47.005020624382375
+      ],
+      "dual_ticks": 116,
+      "max_rom_excess": 0.0,
+      "max_beak_rom_excess": 0.0,
+      "min_qb": -0.36367273387443083,
+      "max_qb": -0.0010015428418187308,
+      "max_abs_qd": 2.366534770140563,
+      "end_cargo_z_m": 0.6072210822152823,
+      "passes_rom_gate_0001": true
+    },
+    {
+      "config": "CF_ARMATURE_0.002",
+      "kind": "standard",
+      "dq_close": 0.0025,
+      "total_ticks": 180,
+      "max_pad_force_n": [
+        7.49923474127716,
+        2.5666857614831002
+      ],
+      "dual_ticks": 47,
+      "max_rom_excess": 0.0,
+      "max_beak_rom_excess": 0.0,
+      "min_qb": -0.39542621638909053,
+      "max_qb": -0.3377774290583696,
+      "max_abs_qd": 0.5943957205277841,
+      "end_cargo_z_m": 0.008979785419454444,
+      "passes_rom_gate_0001": true
+    },
+    {
+      "config": "CF_ARMATURE_0.002",
+      "kind": "standard",
+      "dq_close": 0.02,
+      "total_ticks": 180,
+      "max_pad_force_n": [
+        23.470628906261222,
+        30.93627024815833
+      ],
+      "dual_ticks": 174,
+      "max_rom_excess": 0.0,
+      "max_beak_rom_excess": 0.0,
+      "min_qb": -0.34028455965140486,
+      "max_qb": -0.009582833444779447,
+      "max_abs_qd": 1.3379159149179856,
+      "end_cargo_z_m": 0.6038567770186833,
+      "passes_rom_gate_0001": true
+    },
+    {
+      "config": "CF_ARMATURE_0.002",
+      "kind": "blue",
+      "dq_close": 0.0025,
+      "total_ticks": 120,
+      "max_pad_force_n": [
+        24.62203186482398,
+        15.09993406242812
+      ],
+      "dual_ticks": 15,
+      "max_rom_excess": 0.0,
+      "max_beak_rom_excess": 0.0,
+      "min_qb": -0.29469851028889943,
+      "max_qb": -0.17962300631065375,
+      "max_abs_qd": 1.9212430606223057,
+      "end_cargo_z_m": 0.005973060607153403,
+      "passes_rom_gate_0001": true
+    },
+    {
+      "config": "CF_ARMATURE_0.002",
+      "kind": "blue",
+      "dq_close": 0.02,
+      "total_ticks": 120,
+      "max_pad_force_n": [
+        11.749931466669821,
+        14.697063696560235
+      ],
+      "dual_ticks": 36,
+      "max_rom_excess": 0.0,
+      "max_beak_rom_excess": 0.0,
+      "min_qb": -0.22142392123689497,
+      "max_qb": -0.0005313791409551283,
+      "max_abs_qd": 0.9607552548115031,
+      "end_cargo_z_m": 0.005973060606741626,
+      "passes_rom_gate_0001": true
+    },
+    {
+      "config": "CF_ARMATURE_0.002",
+      "kind": "red",
+      "dq_close": 0.0025,
+      "total_ticks": 120,
+      "max_pad_force_n": [
+        38.70222773205629,
+        33.61143260964643
+      ],
+      "dual_ticks": 120,
+      "max_rom_excess": 0.0,
+      "max_beak_rom_excess": 0.0,
+      "min_qb": -0.4324079823825,
+      "max_qb": -0.22142392123689497,
+      "max_abs_qd": 3.2936375390597266,
+      "end_cargo_z_m": 0.6055544556442676,
+      "passes_rom_gate_0001": true
+    },
+    {
+      "config": "CF_ARMATURE_0.002",
+      "kind": "red",
+      "dq_close": 0.02,
+      "total_ticks": 120,
+      "max_pad_force_n": [
+        40.8818118675469,
+        35.98577106777149
+      ],
+      "dual_ticks": 117,
+      "max_rom_excess": 0.0,
+      "max_beak_rom_excess": 0.0,
+      "min_qb": -0.37859070105869197,
+      "max_qb": -0.0013336910361769001,
+      "max_abs_qd": 2.6863008855274044,
+      "end_cargo_z_m": 0.6086251498823951,
+      "passes_rom_gate_0001": true
+    }
+  ]
+}

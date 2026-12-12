@@ -10,6 +10,21 @@ Sai_Lab 汇集三个独立的机器人 Sim2Sim 工程，覆盖 MicroDuck、Unitr
 
 三个工程分别维护依赖、运行命令和验收。克隆后进入对应目录，按各自 README 操作。
 
+## Goose V0.3R3 280 PPO 技能与 3C 交互控制进展
+
+![Goose V0.3R3 3C 零冲突自定义 GLFW 交互演示（行走、组合键转弯、疾跑、刹车停步与伏地蹲，14 秒原速节选）](Bevy_Sim2Sim/docs/media/goose_v03r3_3c_teleop_demo_14s.gif)
+
+![Goose V0.3R3 鸟腿动态奔跑独立 CPU 200 Hz 盲测通过（235/240，10 秒原速节选）](Bevy_Sim2Sim/docs/media/goose_v03r3_run_verified_10s.gif)
+
+2026-12-12 阶段进展：统一 `266-D -> 18-D`（50 Hz 策略 / 200 Hz 官方 CPU MuJoCo 3.15.0 + FP64 36V `Drive`）V2 PPO 链路与面向高仿真游戏的 **3C（Camera + Control + Character）定制 GLFW 零冲突 MuJoCo 遥操作**已合入 `experiments/goose_v03_ppo/v2/`：
+
+- **`locomotion_run.onnx`（已通过盲测）**：独立 CPU 200 Hz 盲测 **`235/240 (97.9%)`**（12/12 格 `>= 18/20`），8/8 前代速度对比 **`0.7751 >= 0.7241 m/s`**，Speed Sweep `0.70 m/s` `4/4`、`0.80 m/s` `4/4`，`vaulting_count = 0`。
+- **`brood_squat`（已通过）**：`96/96` 伏地蹲立模型已接入统一状态机。
+- **3C 零冲突定制 GLFW 遥操作（已通过 3 级自验收）**：完全脱离 `mujoco.viewer`（AST 强制零默认快捷键冲突），原生支持 `W/S` 前后、`A/D` 左右转、`Q/E` 左右平移、`Shift+W` 疾跑、全组合键（`W+A/D/Q/E` 等）、对立键互消、失焦防粘键、`C` 蹲、`方向键+I/K/H` 头颈、`B/F/X/G/V/F1/Space/R/Esc`，临界阻尼低通追尾相机，与多模型 4-tick 限速平滑切换（39.6s 全连招无头回放 `falls=0`、`p99=1.48 ms`；本机实窗启动 `rc=0`）。
+- **仍在 Colab 推进的在研项（可热替换）**：`walk` 稳健步态 `stage1_stately_v7`、`standup` 四向 `v17`（Option A）、以及 `pickup` 抓取（在反事实隐式阻尼植物 `CF_IMPLICIT_KD` 上已完成 `7/7 [BC-CHECK]`；冻结 200 Hz 植物上 `beak_input_rotor` `max|eig| = 2.9399` 的离散极点审计见报告）。
+
+[Goose V0.3R3 PPO V2 详细文档与验收收据](Bevy_Sim2Sim/docs/goose_v03r3_ppo_v2/README.md) · [`beak_input_rotor` 200 Hz 稳定性审计](Bevy_Sim2Sim/docs/goose_v03r3_ppo_v2/BEAK_200HZ_INSTABILITY_REPORT.md) · [3C 遥操作源码](experiments/goose_v03_ppo/v2/runtime/teleop.py)
+
 ## Bevy 当前进展
 
 ![G1 中文操作入口重置后真实搬箱并松手，12 秒两段原速开发回归](Bevy_Sim2Sim/docs/media/g1_science_station_controls_box_release_12s.gif)

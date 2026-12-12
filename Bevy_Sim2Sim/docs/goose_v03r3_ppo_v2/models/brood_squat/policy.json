@@ -1,0 +1,38 @@
+{
+  "parameters_sha256": "d15198c74d994127581b8af4f9d4c15e9f2755e4ad3828010bb61863675fbbd9",
+  "teacher_sha256": {
+    "heavy_cold.npz": "a6495cf08b5aaf27c9bbae9e15efef5cabf4d4c2de35855146e83d2236f9fd7b",
+    "light_cold.npz": "1cdfdfac78fa0de2afa22bc61f384c671c118d1f8c5d1b637b5d4262eec1b9c6"
+  },
+  "worlds": 128,
+  "rollout": 64,
+  "seed": 88041,
+  "residual_rad": 0.012,
+  "native_physics_hz": 200,
+  "control_hz": 50,
+  "source": {
+    "light": "4666d4b42374dbc69e618b232128e9b2dcb22fe8a64ddc736fe6ceb437934c02",
+    "heavy": "205aa9596b68b7a929c2fed2532a3a193bdf6c398143f5968215997cc93f1ded"
+  },
+  "trainer_sha256": "870118c381423604fc52e630b0086bc1c0afbd326a5e391f6c7568eca9c4a6fd",
+  "actor_sha256": "05bf11f03331200bcb017478a0f8f7b506bb0571bd623fc7b7b197dd024d1e06",
+  "max_torch_onnx_rad": 4.656612873077393e-10,
+  "checkpoint_update": 12,
+  "base_knee_inset_rad": 0.0045,
+  "yaw": "Independent commanded yaw without nominal-motion residual",
+  "inputs": {
+    "command": [
+      "elapsed_s",
+      "neck_yaw_rad"
+    ],
+    "encoders": [
+      "18 joint angles in rad",
+      "18 joint rates in rad/s"
+    ],
+    "balance": [
+      "3 projected gravity components",
+      "3 torso gyro rates in rad/s"
+    ]
+  },
+  "output": "18 absolute radian position targets"
+}

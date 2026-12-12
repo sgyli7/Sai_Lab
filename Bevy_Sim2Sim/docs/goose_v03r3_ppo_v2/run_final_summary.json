@@ -1,0 +1,197 @@
+{
+  "skill": "run",
+  "is_full_blind_gate": true,
+  "pass": true,
+  "actor_sha256": "72cdaf8f325cec838c3e758fbb96d4ebc68cb4092efa7ac8c01da34e8220b306",
+  "phase_hz": 1.85,
+  "target_speed_m_s": 0.7,
+  "duration_s": 60.0,
+  "cells": [
+    {
+      "mass": "heavy",
+      "hot": false,
+      "scene_bucket": "flat",
+      "passed": 18,
+      "total": 20,
+      "required": 18,
+      "pass": true,
+      "failed_ids": [
+        "corner_heavy_cold__flat__04",
+        "corner_heavy_cold__flat__12"
+      ]
+    },
+    {
+      "mass": "heavy",
+      "hot": false,
+      "scene_bucket": "heldout-mild-*",
+      "passed": 20,
+      "total": 20,
+      "required": 18,
+      "pass": true,
+      "failed_ids": []
+    },
+    {
+      "mass": "heavy",
+      "hot": false,
+      "scene_bucket": "heldout-moderate-*",
+      "passed": 19,
+      "total": 20,
+      "required": 18,
+      "pass": true,
+      "failed_ids": [
+        "corner_heavy_cold__heldout-moderate-6__14"
+      ]
+    },
+    {
+      "mass": "heavy",
+      "hot": true,
+      "scene_bucket": "flat",
+      "passed": 20,
+      "total": 20,
+      "required": 18,
+      "pass": true,
+      "failed_ids": []
+    },
+    {
+      "mass": "heavy",
+      "hot": true,
+      "scene_bucket": "heldout-mild-*",
+      "passed": 19,
+      "total": 20,
+      "required": 18,
+      "pass": true,
+      "failed_ids": [
+        "corner_heavy_hot__heldout-mild-0__08"
+      ]
+    },
+    {
+      "mass": "heavy",
+      "hot": true,
+      "scene_bucket": "heldout-moderate-*",
+      "passed": 20,
+      "total": 20,
+      "required": 18,
+      "pass": true,
+      "failed_ids": []
+    },
+    {
+      "mass": "light",
+      "hot": false,
+      "scene_bucket": "flat",
+      "passed": 20,
+      "total": 20,
+      "required": 18,
+      "pass": true,
+      "failed_ids": []
+    },
+    {
+      "mass": "light",
+      "hot": false,
+      "scene_bucket": "heldout-mild-*",
+      "passed": 20,
+      "total": 20,
+      "required": 18,
+      "pass": true,
+      "failed_ids": []
+    },
+    {
+      "mass": "light",
+      "hot": false,
+      "scene_bucket": "heldout-moderate-*",
+      "passed": 19,
+      "total": 20,
+      "required": 18,
+      "pass": true,
+      "failed_ids": [
+        "corner_light_cold__heldout-moderate-5__05"
+      ]
+    },
+    {
+      "mass": "light",
+      "hot": true,
+      "scene_bucket": "flat",
+      "passed": 20,
+      "total": 20,
+      "required": 18,
+      "pass": true,
+      "failed_ids": []
+    },
+    {
+      "mass": "light",
+      "hot": true,
+      "scene_bucket": "heldout-mild-*",
+      "passed": 20,
+      "total": 20,
+      "required": 18,
+      "pass": true,
+      "failed_ids": []
+    },
+    {
+      "mass": "light",
+      "hot": true,
+      "scene_bucket": "heldout-moderate-*",
+      "passed": 20,
+      "total": 20,
+      "required": 18,
+      "pass": true,
+      "failed_ids": []
+    }
+  ],
+  "predecessor": {
+    "passed": 8,
+    "total": 8,
+    "mean_fixed_heading_m_s": 0.7751028747864603,
+    "required_mean_m_s": 0.7241,
+    "pass": true,
+    "attempts": [
+      "predecessor_light_cold__flat__00",
+      "predecessor_light_cold__flat__01",
+      "predecessor_light_cold__flat__02",
+      "predecessor_light_cold__flat__03",
+      "predecessor_light_cold__flat__04",
+      "predecessor_light_cold__flat__05",
+      "predecessor_light_cold__flat__06",
+      "predecessor_light_cold__flat__07"
+    ]
+  },
+  "speed_sweep_summary": [
+    {
+      "target_speed_m_s": 0.7,
+      "passed": 4,
+      "total": 4,
+      "mean_achieved_speed_m_s": 0.7600859870757726,
+      "mean_median_flight_ms": 35.0,
+      "mean_alternating_pct": 98.24921752738653,
+      "vaulting_count": 0
+    },
+    {
+      "target_speed_m_s": 0.8,
+      "passed": 4,
+      "total": 4,
+      "mean_achieved_speed_m_s": 0.836224039830046,
+      "mean_median_flight_ms": 32.5,
+      "mean_alternating_pct": 95.0503018108652,
+      "vaulting_count": 0
+    },
+    {
+      "target_speed_m_s": 0.9,
+      "passed": 0,
+      "total": 4,
+      "mean_achieved_speed_m_s": null,
+      "mean_median_flight_ms": null,
+      "mean_alternating_pct": null,
+      "vaulting_count": 0
+    },
+    {
+      "target_speed_m_s": 1.0,
+      "passed": 0,
+      "total": 4,
+      "mean_achieved_speed_m_s": null,
+      "mean_median_flight_ms": null,
+      "mean_alternating_pct": null,
+      "vaulting_count": 0
+    }
+  ],
+  "total_passed": 235,
+  "total_trials": 240
+}

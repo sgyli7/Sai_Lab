@@ -1,0 +1,431 @@
+{
+  "mode": "headless_script",
+  "script": "combo",
+  "corner": "light_cold",
+  "scene": "flat",
+  "total_ticks": 1980,
+  "sim_duration_s": 39.6,
+  "falls": 0,
+  "fall_ticks": 0,
+  "quiet_beak_violations": 0,
+  "max_blend_delta_rad": 0.053218,
+  "blend_slew_pass": true,
+  "stop_full_height_pass": true,
+  "min_cam_eye_clearance_m": 0.5176,
+  "cam_floor_anti_clip_pass": true,
+  "states_visited": [
+    "STAND",
+    "WALK",
+    "RUN",
+    "STOP_BRAKE",
+    "BROOD_SQUAT",
+    "STANDUP"
+  ],
+  "latency_ms": {
+    "mean": 0.973,
+    "p50": 0.914,
+    "p95": 1.289,
+    "p99": 1.475,
+    "max": 1.671
+  },
+  "determinism": {
+    "qpos_sha256": "82457bc33f06d52dd7ff00984fd77c0a968d7397d82a78b8c662c73b71134299",
+    "targets_sha256": "7aec6b81dcc9f560d3406dafe1bd92211be3ebae9b97a84ac0add1e7b578232e"
+  },
+  "skills": {
+    "walk": {
+      "name": "walk",
+      "onnx_path": "/home/ethan/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v2_20261211/walk/stage2_terrain_v41/actor_00012.onnx",
+      "sha256": "e87ba91ea96ec8a133cce85de10c5db405f746e2bc624a26cd69a6d3b544962a",
+      "status": "fallback_wip",
+      "verified": false,
+      "source": "walk/stage2_terrain_v41/actor_00012.onnx",
+      "policy_json": "/home/ethan/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v2_20261211/walk/stage2_terrain_v41/policy_00012.json",
+      "phase_hz": 1.2,
+      "clock_mode": "cyclic",
+      "abi": "v2_266",
+      "squat_manifest": null,
+      "notes": "Omni-walk + full-height stand fallback pending Wave 1 walk_final.json"
+    },
+    "run": {
+      "name": "run",
+      "onnx_path": "/home/ethan/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v2_20261211/run/iter32_24v_final_cpu/locomotion_run.onnx",
+      "sha256": "72cdaf8f325cec838c3e758fbb96d4ebc68cb4092efa7ac8c01da34e8220b306",
+      "status": "verified",
+      "verified": true,
+      "source": "eval:run_final.json (pass=true)",
+      "policy_json": "/home/ethan/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v2_20261211/run/iter32_24v_final_cpu/policy_locomotion_run.json",
+      "phase_hz": 1.85,
+      "clock_mode": "cyclic",
+      "abi": "v2_266",
+      "squat_manifest": null,
+      "notes": "Verified 235/240 blind PASS anti-race-walk running policy"
+    },
+    "brood_squat": {
+      "name": "brood_squat",
+      "onnx_path": "/home/ethan/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_20261202/squat_phase_ppo_round2/actor.onnx",
+      "sha256": "05bf11f03331200bcb017478a0f8f7b506bb0571bd623fc7b7b197dd024d1e06",
+      "status": "verified",
+      "verified": true,
+      "source": "squat_phase_release",
+      "policy_json": "/home/ethan/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_20261202/squat_phase_ppo_round2/policy.json",
+      "phase_hz": 0.0,
+      "clock_mode": "phase_spline_11s",
+      "abi": "squat_phase_v1",
+      "squat_manifest": "/home/ethan/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_20261202/squat_phase_release/release.json",
+      "notes": "Verified 96/96 PASS finite brood-squat phase actor"
+    },
+    "standup": {
+      "name": "standup",
+      "onnx_path": "/home/ethan/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v2_20261211/standup/ppo_4dir_noninv_v16/actor_best.onnx",
+      "sha256": "65d1fc6cfbac22476fdc64eb0463c89ad9bc483256aeb832731eaa8a0e570429",
+      "status": "fallback_wip",
+      "verified": false,
+      "source": "standup/ppo_4dir_noninv_v16/actor_best.onnx",
+      "policy_json": "/home/ethan/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v2_20261211/standup/ppo_4dir_noninv_v16/policy_best.json",
+      "phase_hz": 0.0,
+      "clock_mode": "fixed_non_cyclic",
+      "abi": "v2_266",
+      "squat_manifest": null,
+      "notes": "4-direction non-inverted standup fallback pending Wave 1 standup_final.json"
+    },
+    "pickup": {
+      "name": "pickup",
+      "onnx_path": "/home/ethan/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v2_20261211/pickup/iter11_cf_pickup/bc_actor.onnx",
+      "sha256": "82789db697893fb0f50bff0c10fdd62e9533b9a181b2fe4a50636c09a31fc6ad",
+      "status": "fallback_wip",
+      "verified": false,
+      "source": "pickup/iter11_cf_pickup/bc_actor.onnx",
+      "policy_json": "/home/ethan/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v2_20261211/pickup/iter11_cf_pickup/bc_policy.json",
+      "phase_hz": 0.0,
+      "clock_mode": "fixed_non_cyclic",
+      "abi": "v2_266",
+      "squat_manifest": null,
+      "notes": "CF pickup BC fallback pending Wave 1 pickup_final.json"
+    }
+  },
+  "video": {
+    "path": "/home/ethan/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v2_20261211/eval/teleop/goose_v03r3_3c_demo_1x.mp4",
+    "rendered_frames": 990,
+    "width": 960,
+    "height": 540,
+    "fps": 25
+  },
+  "segments": [
+    {
+      "name": "stand_init",
+      "ticks": 75,
+      "duration_s": 1.5,
+      "states": [
+        "STAND"
+      ],
+      "min_up_z": 0.9979,
+      "max_speed_m_s": 0.2602,
+      "end_speed_m_s": 0.0143,
+      "min_torso_z_m": 0.0108,
+      "end_z_err_mm": -4.11,
+      "displacement_m": 0.017,
+      "delta_yaw_deg": -0.64
+    },
+    {
+      "name": "walk_forward",
+      "ticks": 150,
+      "duration_s": 3.0,
+      "states": [
+        "WALK"
+      ],
+      "min_up_z": 0.9679,
+      "max_speed_m_s": 1.101,
+      "end_speed_m_s": 0.7366,
+      "min_torso_z_m": -0.0075,
+      "end_z_err_mm": -11.65,
+      "displacement_m": 1.0514,
+      "delta_yaw_deg": 0.27
+    },
+    {
+      "name": "turn_left_arc",
+      "ticks": 150,
+      "duration_s": 3.0,
+      "states": [
+        "WALK"
+      ],
+      "min_up_z": 0.9707,
+      "max_speed_m_s": 1.0126,
+      "end_speed_m_s": 0.899,
+      "min_torso_z_m": -0.0068,
+      "end_z_err_mm": -8.96,
+      "displacement_m": 0.99,
+      "delta_yaw_deg": 101.2
+    },
+    {
+      "name": "turn_right_arc",
+      "ticks": 150,
+      "duration_s": 3.0,
+      "states": [
+        "WALK"
+      ],
+      "min_up_z": 0.9699,
+      "max_speed_m_s": 1.0737,
+      "end_speed_m_s": 0.6931,
+      "min_torso_z_m": -0.0042,
+      "end_z_err_mm": -11.3,
+      "displacement_m": 1.0096,
+      "delta_yaw_deg": -92.13
+    },
+    {
+      "name": "strafe_left",
+      "ticks": 100,
+      "duration_s": 2.0,
+      "states": [
+        "WALK"
+      ],
+      "min_up_z": 0.9621,
+      "max_speed_m_s": 0.99,
+      "end_speed_m_s": 0.99,
+      "min_torso_z_m": 0.0051,
+      "end_z_err_mm": -1.48,
+      "displacement_m": 0.334,
+      "delta_yaw_deg": -2.27
+    },
+    {
+      "name": "strafe_right",
+      "ticks": 100,
+      "duration_s": 2.0,
+      "states": [
+        "WALK"
+      ],
+      "min_up_z": 0.9808,
+      "max_speed_m_s": 0.7892,
+      "end_speed_m_s": 0.4491,
+      "min_torso_z_m": 0.0075,
+      "end_z_err_mm": 4.72,
+      "displacement_m": 0.197,
+      "delta_yaw_deg": 0.78
+    },
+    {
+      "name": "sprint_run",
+      "ticks": 200,
+      "duration_s": 4.0,
+      "states": [
+        "WALK",
+        "RUN"
+      ],
+      "min_up_z": 0.9774,
+      "max_speed_m_s": 1.7472,
+      "end_speed_m_s": 0.4855,
+      "min_torso_z_m": -0.0208,
+      "end_z_err_mm": -30.96,
+      "displacement_m": 2.3136,
+      "delta_yaw_deg": 1.29
+    },
+    {
+      "name": "stop_brake_full_height",
+      "ticks": 175,
+      "duration_s": 3.5,
+      "states": [
+        "STOP_BRAKE",
+        "STAND"
+      ],
+      "min_up_z": 0.9903,
+      "max_speed_m_s": 0.7441,
+      "end_speed_m_s": 0.0109,
+      "min_torso_z_m": -0.0211,
+      "end_z_err_mm": -3.25,
+      "displacement_m": 0.0337,
+      "delta_yaw_deg": -1.39
+    },
+    {
+      "name": "brood_squat_descend_hold",
+      "ticks": 325,
+      "duration_s": 6.5,
+      "states": [
+        "BROOD_SQUAT"
+      ],
+      "min_up_z": 0.9983,
+      "max_speed_m_s": 0.2378,
+      "end_speed_m_s": 0.0004,
+      "min_torso_z_m": -0.1835,
+      "end_z_err_mm": -197.92,
+      "displacement_m": 0.0728,
+      "delta_yaw_deg": -0.8
+    },
+    {
+      "name": "brood_squat_rise",
+      "ticks": 230,
+      "duration_s": 4.6,
+      "states": [
+        "BROOD_SQUAT",
+        "STAND"
+      ],
+      "min_up_z": 0.9979,
+      "max_speed_m_s": 0.0949,
+      "end_speed_m_s": 0.0137,
+      "min_torso_z_m": -0.1829,
+      "end_z_err_mm": -3.41,
+      "displacement_m": 0.101,
+      "delta_yaw_deg": -0.61
+    },
+    {
+      "name": "neck_look_left_up",
+      "ticks": 75,
+      "duration_s": 1.5,
+      "states": [
+        "STAND"
+      ],
+      "min_up_z": 0.9976,
+      "max_speed_m_s": 0.1108,
+      "end_speed_m_s": 0.0094,
+      "min_torso_z_m": 0.0091,
+      "end_z_err_mm": -5.85,
+      "displacement_m": 0.0205,
+      "delta_yaw_deg": -0.25
+    },
+    {
+      "name": "neck_look_right_down",
+      "ticks": 75,
+      "duration_s": 1.5,
+      "states": [
+        "STAND"
+      ],
+      "min_up_z": 0.9963,
+      "max_speed_m_s": 0.1236,
+      "end_speed_m_s": 0.0084,
+      "min_torso_z_m": 0.0092,
+      "end_z_err_mm": -2.58,
+      "displacement_m": 0.0351,
+      "delta_yaw_deg": -0.95
+    },
+    {
+      "name": "neck_recenter",
+      "ticks": 50,
+      "duration_s": 1.0,
+      "states": [
+        "STAND"
+      ],
+      "min_up_z": 0.9953,
+      "max_speed_m_s": 0.1946,
+      "end_speed_m_s": 0.0086,
+      "min_torso_z_m": 0.0103,
+      "end_z_err_mm": -4.26,
+      "displacement_m": 0.023,
+      "delta_yaw_deg": -0.44
+    },
+    {
+      "name": "standup_recovery_check",
+      "ticks": 125,
+      "duration_s": 2.5,
+      "states": [
+        "STANDUP",
+        "STAND"
+      ],
+      "min_up_z": 0.9967,
+      "max_speed_m_s": 0.2818,
+      "end_speed_m_s": 0.001,
+      "min_torso_z_m": 0.008,
+      "end_z_err_mm": -4.92,
+      "displacement_m": 0.0202,
+      "delta_yaw_deg": 13.62
+    }
+  ],
+  "events": [
+    {
+      "tick": 75,
+      "event": "state_transition",
+      "from": "STAND",
+      "to": "WALK",
+      "reason": "stand_to_walk"
+    },
+    {
+      "tick": 751,
+      "event": "state_transition",
+      "from": "WALK",
+      "to": "RUN",
+      "reason": "walk_to_run"
+    },
+    {
+      "tick": 751,
+      "event": "model_switch",
+      "from": "walk",
+      "to": "run",
+      "blend_ticks": 4
+    },
+    {
+      "tick": 925,
+      "event": "state_transition",
+      "from": "RUN",
+      "to": "STOP_BRAKE",
+      "reason": "run_to_walk_decel"
+    },
+    {
+      "tick": 970,
+      "event": "model_switch",
+      "from": "run",
+      "to": "walk",
+      "blend_ticks": 4
+    },
+    {
+      "tick": 989,
+      "event": "state_transition",
+      "from": "STOP_BRAKE",
+      "to": "STAND",
+      "reason": "stop_settled"
+    },
+    {
+      "tick": 1100,
+      "event": "state_transition",
+      "from": "STAND",
+      "to": "BROOD_SQUAT",
+      "reason": "brood_squat_start"
+    },
+    {
+      "tick": 1100,
+      "event": "model_switch",
+      "from": "walk",
+      "to": "brood_squat",
+      "blend_ticks": 4
+    },
+    {
+      "tick": 1650,
+      "event": "state_transition",
+      "from": "BROOD_SQUAT",
+      "to": "STAND",
+      "reason": "squat_exit_complete"
+    },
+    {
+      "tick": 1651,
+      "event": "model_switch",
+      "from": "brood_squat",
+      "to": "walk",
+      "blend_ticks": 4
+    },
+    {
+      "tick": 1855,
+      "event": "state_transition",
+      "from": "STAND",
+      "to": "STANDUP",
+      "reason": "manual_F"
+    },
+    {
+      "tick": 1855,
+      "event": "model_switch",
+      "from": "walk",
+      "to": "standup",
+      "blend_ticks": 4
+    },
+    {
+      "tick": 1886,
+      "event": "state_transition",
+      "from": "STANDUP",
+      "to": "STAND",
+      "reason": "standup_complete"
+    },
+    {
+      "tick": 1886,
+      "event": "model_switch",
+      "from": "standup",
+      "to": "walk",
+      "blend_ticks": 4
+    }
+  ],
+  "pass": true
+}

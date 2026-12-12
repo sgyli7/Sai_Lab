@@ -1,0 +1,16 @@
+{
+  "mode": "windowed_glfw",
+  "corner": "light_cold",
+  "scene": "flat",
+  "wall_s": 4.879,
+  "ticks": 13,
+  "frames_rendered": 5,
+  "final_state": "STAND",
+  "final_up_z": 0.998,
+  "latency_ms": {
+    "mean": 1.078,
+    "p99": 1.512,
+    "max": 1.518
+  },
+  "pass": true
+}
