@@ -34,11 +34,10 @@ from experiments.goose_v03_ppo.v2.common.abi import (
     TRANSPORT_MODE,
     V2_OBS_DIM,
     UnifiedTargets,
+    shared_artifacts_root,
 )
 
-DEFAULT_AUDIT_PATH = Path(
-    "/home/ethan/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v2_20261211/pickup/beak_pole_audit.json"
-)
+DEFAULT_AUDIT_PATH = shared_artifacts_root() / "pickup/beak_pole_audit.json"
 
 
 def _coupled_linear_eigs(m_ii: float, kp: float, kd: float, damp: float, dt: float) -> tuple[list[complex], float]:

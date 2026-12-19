@@ -33,8 +33,10 @@ from experiments.goose_v03_ppo.v2.runtime.teleop import (
     FollowCamera,
     ScriptSegment,
     TeleopInputController,
+    _build_glfw_keymap,
     build_hud_overlay,
     camera_eye_position,
+    pause_hud_banner,
     run_headless_script,
 )
 from experiments.goose_v03_ppo.v2.runtime.unified_runner import (
@@ -293,3 +295,38 @@ def test_headless_deterministic_replay_and_50hz_latency() -> None:
     assert "W+A" in tl_compact[1]
     assert "BAT" in tl_compact[1] and "THERM" in tl_compact[1]
     assert len(bl_full[0].splitlines()) > len(bl_compact[0].splitlines())
+
+
+def test_c2_pause_uses_p_key_not_space_and_centered_pause_hud() -> None:
+    import glfw
+
+    ctrl = TeleopInputController()
+    # Pressing Space must NOT accidentally pause
+    ctrl.on_key_event("SPACE", True)
+    ctrl.on_key_event("SPACE", False)
+    assert ctrl.consume_ui_actions()["toggle_pause"] is False
+
+    # Pressing P edge-triggers pause; repeat & release do not re-trigger
+    ctrl.on_key_event("P", True, is_repeat=False)
+    ctrl.on_key_event("P", True, is_repeat=True)
+    ctrl.on_key_event("P", False)
+    assert ctrl.consume_ui_actions()["toggle_pause"] is True
+    assert ctrl.consume_ui_actions()["toggle_pause"] is False
+
+    keymap = _build_glfw_keymap(glfw)
+    assert keymap[glfw.KEY_P] == "P"
+    assert glfw.KEY_SPACE not in keymap
+
+    world = build_runtime_world(corner="light_cold", scene="flat")
+    rt = UnifiedRuntime(world, resolve_skill_registry(use_manifest=False))
+    tel = rt.step(ControlInput())
+    cam = FollowCamera()
+    tl_paused, bl_compact = build_hud_overlay(tel, camera=cam, active_keys="(idle)", paused=True, full_help=False)
+    _, bl_full = build_hud_overlay(tel, camera=cam, active_keys="(idle)", paused=True, full_help=True)
+    assert "[PAUSED]" in tl_paused[1]
+    assert "P Pause" in bl_compact[1] and "Space" not in bl_compact[1]
+    assert "Pause (P)" in bl_full[1] and "Space" not in bl_full[0] and "Space" not in bl_full[1]
+
+    assert pause_hud_banner(False) == ""
+    banner = pause_hud_banner(True)
+    assert "PAUSED" in banner and "Press P to Resume" in banner

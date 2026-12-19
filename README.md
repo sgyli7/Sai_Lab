@@ -2,6 +2,9 @@
 
 Sai_Lab 汇集三个独立的机器人 Sim2Sim 工程，覆盖 MicroDuck、Unitree G1、轮式变体和 Sai Robot 的仿真、控制与训练。
 
+> [!IMPORTANT]
+> **架构方向切换（2026-12-16）：** Sai Lab 已正式弃用遥操作 / 模仿学习 **VLA** 作为主线方向，全面转向 **RUA（Streaming Generalist Brain，Astra 6.3 / Skydive 范式）+ Goose V3 Perceptive PPO Cerebellum** 架构（上层 `~5–15 Hz` RUA 输出语义意图、局部航点/偏航、蹲高 `target_com_height`、`upper_6dof` 与模式请求；下层 `50 Hz` 策略 / `100 Hz` 隐式 PD 物理 + `17×11` 局部 2.5D 高程扫描 + 自动 HoST 起身小脑吸收地形反射、平衡、跌倒恢复与硬件安全边界）。详见 [ADR_RUA_ARCHITECTURE.md](Bevy_Sim2Sim/docs/goose_v03r3_ppo_v3/ADR_RUA_ARCHITECTURE.md) 与 [V3_ABI_SPEC.md](Bevy_Sim2Sim/docs/goose_v03r3_ppo_v3/V3_ABI_SPEC.md)。历史 G1 VLA 实录与 `experiments/goose_v02_vla` 仅作为只读历史档案保留。
+
 | 目录 | 工程 | 说明 |
 | --- | --- | --- |
 | [Bevy_Sim2Sim](Bevy_Sim2Sim/README.md) | MuJoCo → Bevy / Rapier | Rust 工程、单世界 50 Hz 原生物理、科学站、G1 本地视觉任务与 MicroDuck 诊断。完整行为仍在验收。 |
@@ -10,7 +13,28 @@ Sai_Lab 汇集三个独立的机器人 Sim2Sim 工程，覆盖 MicroDuck、Unitr
 
 三个工程分别维护依赖、运行命令和验收。克隆后进入对应目录，按各自 README 操作。
 
-## Goose V0.3R3 280 PPO 技能与 3C 交互控制进展
+## Goose V0.3R3 280 V3（100 Hz 隐式 PD / 50 Hz 感知小脑 & 3C + RUA 交互框架）
+
+![Goose V0.3R3 V3 Wave 10 四技能实测集锦（崎岖鹅卵石疾跑、粗糙大平地大步前进、深蹲俯仰、纯摩擦抓箱与仰卧起身）](Bevy_Sim2Sim/docs/media/goose_v03r3_v3_wave10_showcase.gif)
+
+统一 `458-D -> 18-D`（50 Hz 策略 / 100 Hz `implicit_kd` 物理 + `17×11` 局部 2.5D 高程扫描 + RUA/System 1.5 外层协议）V3 小脑与 MicroDuck 对齐的 **3C 定制 GLFW 零冲突遥操作**（`v3/runtime/{dual_runner.py,teleop.py}`）已完成阶段收尾并封版：
+
+- **4 项已晋级 V3 认证策略**（[release/manifest.json](Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v3/release/manifest.json)）：
+  - **`standup_v3.onnx`**（`host_v3_s11/best_actor.onnx`）：240 轮 100 Hz CPU 盲测恢复率 **`76.25%` (`183/240`)**、10 s 稳态保持 `75.83%`、功能通过 `65.42%`（`complex_8 = 70.0%`）、严格通过 `22.92%`（`hold_rom_ok = 99.17%`、`void_fell = 10.0%`）。
+  - **`locomotion_v3.onnx`**（`walk_v3_s15/best_actor.onnx`）：`open_rough_flat` **`4/4 (100%)`** 全程存活（均走 **`4.070 m`**、`3.00 steps/s`、跨步推进 **`118.64 mm`**、`foot_sep_x = 206.68 mm`），`W` 前进跨步 `121–124 mm`、`dynamic_perturb PERC` 8 s 存活，`std (48)` 获首例 `walk_v3` 严格通过（`standup_clutter_heavy_perceptive rom=0.00045`）。
+  - **`run_v3.onnx`**（`run_v3_s9/best_actor.onnx`）：`rough_cobbles` **`4/4 (100%)`** 功能通过（零地形穿模）、`smooth_aerial` **`28/28 (100%)`** 存活、`open_rough_flat` `12/12`（`0.79–0.81 m/s`）、`std (48)` 存活 `33/48 (68.8%)` / 功能通过 `17/48 (35.4%)`；16 相位松手 `W` 刹车 **`128/128` 存活且 `mode="stand"` `0/64` 扑倒**（`0.354–0.443 s` 停稳、`end_up >= 0.999`）。
+  - **`loco_manip_wbc_v3.onnx`**（`loco_manip_wbc_v3_s6/best_loco_manip_wbc_v3.onnx`）：`100%` 无死区全向移动（`S` 后退 `-0.272/-0.282 m/s`、`Q/E` 横移 `±0.246..0.322 m/s`，全部跑满 `4.00 s`）、`deep_squat_pitch_sweep` **`2/2` 严格通过**（`rom=0.0003`）、Suite A 平均位移 `0.968 m`（`83.3%` 存活）；Suite B 纯摩擦抓取在 CPU (`standard__heavy_hot__00` @ `10.42 s`) 与 GPU (`standard__light_cold__00` @ `8.11 s`) 均实现真实成功抓取（`fg_ok = 83.33%`）。
+- **N-Skill 全向联动与 3C 操控**：`DualPolicyCerebellumRunner` 自动发现全部 4 个技能槽——`W` / `W+A` / `W+D` 保持 `locomotion` 大跨步前进转向；`S` / `Q` / `E` 与 `C` 伏地蹲自动路由至 `loco_manip`（带速度+高度+倾角相位免疫动量桥平滑切回 `locomotion`）；`Shift+W` 衔接 `run` 并在松手后循环时钟站立刹车；`F` / 自动摔倒严格抢占 `standup`。右侧配备 MicroDuck 对齐的可点击 HUD Action Dock（`C` 蹲/起、`7` 站立保持、`G` 抓取/放置、`J` 开关喙、`F` 紧急起身、`X` 推倒、`B` 盲/感知切换、`R` 重置、`P` 暂停）。
+- **如实记录的当前局限**：`walk_v3_s15` 单模型在陡坡/台阶/梅花桩/沟壑盲测仍为 `0/2`；`run_v3_s9` 在 `std (48)` 上 `strict_pass=0/48`（中位 `max_target_delta=0.1665 rad > 0.15` 且陡坡/沟壑 `0/4`）；`loco_manip_wbc_v3_s6` 纯摩擦抓箱已打通 `standard`（CPU/GPU 各 `1/24`），`place=0/24` 且 `blue/red=0/8`（`red` 前缘 `0–4 mm` 斜唇低于下喙 `3.6 mm` 物理底切极限）。
+
+```powershell
+# Win11 本机一键启动 V3 四技能 3C 零冲突交互预览
+C:\Users\sgyli\DGX-Restore-20261213\.venvs\sailab-sim312\Scripts\python.exe -m experiments.goose_v03_ppo.v3.runtime.teleop --tile open_rough_flat
+```
+
+[V3 发布清单 manifest.json](Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v3/release/manifest.json) · [RUA 架构决策 ADR](Bevy_Sim2Sim/docs/goose_v03r3_ppo_v3/ADR_RUA_ARCHITECTURE.md) · [V3 ABI 与外层协议规范](Bevy_Sim2Sim/docs/goose_v03r3_ppo_v3/V3_ABI_SPEC.md) · [V3 3C 遥操作源码](experiments/goose_v03_ppo/v3/runtime/teleop.py)
+
+## Goose V0.3R3 280 V2（200 Hz 历史基线归档）
 
 ![Goose V0.3R3 3C 零冲突自定义 GLFW 交互演示（行走、组合键转弯、疾跑、刹车停步与伏地蹲，14 秒原速节选）](Bevy_Sim2Sim/docs/media/goose_v03r3_3c_teleop_demo_14s.gif)
 

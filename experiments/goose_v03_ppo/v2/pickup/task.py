@@ -39,9 +39,9 @@ from .gpu_world import CargoFastWorld
 # Unlock full legal neck_pitch (+1.00 rad), head_pitch (-1.60 rad), hip_pitch (±2.85 rad),
 # knee_pitch (±1.99 rad), and ankle limits inside spec.command_ranges while keeping V2 UnifiedTargets ABI.
 PICKUP_SCALE: tuple[float, ...] = (
-    0.50, 1.10, 0.45, 1.70, 0.60, 0.65,
-    0.55, 0.44, 2.20, 1.99, 0.85, 0.45,
-    0.55, 0.44, 2.20, 1.99, 0.85, 0.45,
+    0.45, 1.05, 0.45, 1.65, 0.45, 0.65,
+    0.65, 0.55, 1.75, 1.72, 0.90, 0.52,
+    0.65, 0.55, 1.75, 1.72, 0.90, 0.52,
 )
 
 # Cargo tab centers in cargo body local coordinates (aligned with cargo.py / scene.py):
@@ -138,7 +138,7 @@ def _build_seed_banks() -> dict[str, Any]:
 
     stand_cands = {
         "standard": [(-0.35, -0.005, -0.025), (-0.35, -0.002, -0.025), (-0.35, -0.008, -0.030)],
-        "blue": [(-0.18, -0.010, -0.030), (-0.25, -0.006, -0.030), (-0.18, -0.005, -0.035)],
+        "blue": [(-0.22, -0.002, -0.075), (-0.18, -0.004, -0.065), (-0.25, -0.002, -0.075)],
         "red": [(-0.35, +0.002, -0.025), (-0.35, 0.000, -0.025), (-0.35, -0.005, -0.025), (-0.35, +0.004, -0.020)],
     }
 
@@ -259,18 +259,18 @@ def _build_seed_banks() -> dict[str, Any]:
         mujoco.mj_kinematics(m, d)
         mujoco.mj_comPos(m, d)
 
-    # Deterministic equilibrium squat solution (verified under MuJoCo 3.15.0; avoids scipy version drift)
+    # Deterministic ROM-safe & clearance-safe equilibrium squat solution (knee=1.931 -> 0.059 rad ROM margin, lo_shell_z~2.2mm)
     sol_sq_x = np.array(
         [
-            0.5901261346726545,
-            -0.09660181139645944,
-            0.7849999992910353,
-            0.9999999370875852,
-            0.11749573329723244,
-            -1.5999999999364385,
-            -1.7530061568488966,
-            1.9899999999964821,
-            0.5482300179734019,
+            0.59,
+            -0.0814947114107219,
+            0.8002248,
+            0.95,
+            0.1383871,
+            -1.5336312,
+            -1.6226125,
+            1.9310346,
+            0.5297608,
         ],
         dtype=np.float64,
     )
@@ -281,7 +281,7 @@ def _build_seed_banks() -> dict[str, Any]:
     w.reset(qpos=q_sq)
     w.drive.kd[BEAK_AXIS] = 0.0
     tgt_sq = np.clip(q_sq[w.spec.qpos_adr] + supported_torque(w) / w.drive.kp, lo_b, hi_b)
-    tgt_sq[1] -= 0.008
+    tgt_sq[1] = float(np.clip(tgt_sq[1] - 0.044, lo_b[1] + 1e-4, hi_b[1] - 1e-4))
     tgt_sq[BEAK_AXIS] = -0.62
     for _ in range(40):
         w.step(tgt_sq)
@@ -444,7 +444,7 @@ class PickupTask:
         cf_implicit_beak_kd: bool = True,
         seed: int = 17,
         max_episode_s: float = 19.0,
-        action_gain: float = 0.42,
+        action_gain: float = 0.18,
         knee_bend: float = 0.30,
         nconmax: int = 96,
         njmax: int = 512,
@@ -526,6 +526,9 @@ class PickupTask:
         self.phi_lift = torch.zeros((n,), device=d, dtype=torch.float32)
         self.phi_zone = torch.zeros((n,), device=d, dtype=torch.float32)
         self.phi_lower = torch.zeros((n,), device=d, dtype=torch.float32)
+        self.best_standoff_err = torch.zeros((n,), device=d, dtype=torch.float32)
+        self.best_pad_tab_d = torch.zeros((n,), device=d, dtype=torch.float32)
+        self.best_zone_d = torch.zeros((n,), device=d, dtype=torch.float32)
         self.step_counter = 0
 
         self.reset(torch.ones((n,), device=d, dtype=torch.bool))
@@ -537,14 +540,14 @@ class PickupTask:
         """Return (carry_place, squat_approach, full_from_stand, stand_only) probabilities."""
         p = self.progress
         if p < 0.25:
-            return (0.28, 0.34, 0.30, 0.08)
+            return (0.26, 0.34, 0.32, 0.08)
         if p < 0.75:
             t = (p - 0.25) / 0.50
-            cp = 0.28 - 0.14 * t
-            sq = 0.34 - 0.18 * t
+            cp = 0.26 - 0.10 * t
+            sq = 0.34 - 0.14 * t
             fl = 0.92 - cp - sq
             return (cp, sq, fl, 0.08)
-        return (0.14, 0.16, 0.62, 0.08)
+        return (0.16, 0.20, 0.56, 0.08)
 
     def _rand_u(self, n: int, lo: float, hi: float) -> torch.Tensor:
         return lo + (hi - lo) * torch.rand((n,), device=self.device, generator=self.rng)
@@ -578,12 +581,12 @@ class PickupTask:
             dim=-1,
         )
 
-        # Default full_from_stand & stand_only matching build_pickup_scenario cleanly
-        widen_t = min(1.0, self.progress / 0.55)
-        d_obj_lo = 0.46 - 0.20 * widen_t
-        d_obj_hi = 0.62 - 0.04 * widen_t
+        # Default full_from_stand & stand_only matching build_pickup_scenario [0.28, 0.54] + mid [0.54, 0.62]
+        widen_t = min(1.0, self.progress / 0.45)
+        d_obj_lo = 0.30 - 0.02 * widen_t
+        d_obj_hi = 0.62 - 0.06 * widen_t
         d_obj = self._rand_u(m, d_obj_lo, d_obj_hi)
-        lat_lim = 0.09 + 0.07 * widen_t
+        lat_lim = 0.14
         lat_obj = self._rand_u(m, -lat_lim, lat_lim)
         obj_local = torch.stack((d_obj, lat_obj), dim=-1)
 
@@ -631,21 +634,21 @@ class PickupTask:
             sq_t = self.bank_squat_tgt.unsqueeze(0).expand(n_sq, -1).clone()
             init_targets[sq_m] = sq_t
 
-            sq_t_w = min(1.0, max(0.0, (self.progress - 0.25) / 0.45))
+            sq_t_w = min(1.0, max(0.0, (self.progress - 0.10) / 0.35))
             sq_kinds = kinds_sub[sq_m]
             is_blue = sq_kinds == 1
             is_red = sq_kinds == 2
 
-            dx_lo = torch.full((n_sq,), 0.027 - 0.004 * sq_t_w, device=self.device)
-            dx_hi = torch.full((n_sq,), 0.037 + 0.004 * sq_t_w, device=self.device)
-            dx_lo = torch.where(is_blue, torch.full_like(dx_lo, 0.030 - 0.003 * sq_t_w), dx_lo)
-            dx_hi = torch.where(is_blue, torch.full_like(dx_hi, 0.037 + 0.003 * sq_t_w), dx_hi)
-            dx_lo = torch.where(is_red, torch.full_like(dx_lo, 0.0285 - 0.002 * sq_t_w), dx_lo)
-            dx_hi = torch.where(is_red, torch.full_like(dx_hi, 0.0298 + 0.002 * sq_t_w), dx_hi)
+            dx_lo = torch.full((n_sq,), 0.024 - 0.004 * sq_t_w, device=self.device)
+            dx_hi = torch.full((n_sq,), 0.042 + 0.002 * sq_t_w, device=self.device)
+            dx_lo = torch.where(is_blue, torch.full_like(dx_lo, 0.0225 - 0.003 * sq_t_w), dx_lo)
+            dx_hi = torch.where(is_blue, torch.full_like(dx_hi, 0.0260 + 0.004 * sq_t_w), dx_hi)
+            dx_lo = torch.where(is_red, torch.full_like(dx_lo, 0.024 - 0.004 * sq_t_w), dx_lo)
+            dx_hi = torch.where(is_red, torch.full_like(dx_hi, 0.028 + 0.003 * sq_t_w), dx_hi)
 
-            dy_max = torch.full((n_sq,), 0.004 + 0.011 * sq_t_w, device=self.device)
-            dy_max = torch.where(is_blue, torch.full_like(dy_max, 0.0025 + 0.009 * sq_t_w), dy_max)
-            dy_max = torch.where(is_red, torch.full_like(dy_max, 0.0015 + 0.006 * sq_t_w), dy_max)
+            dy_max = torch.full((n_sq,), 0.004 + 0.008 * sq_t_w, device=self.device)
+            dy_max = torch.where(is_blue, torch.full_like(dy_max, 0.003 + 0.005 * sq_t_w), dy_max)
+            dy_max = torch.where(is_red, torch.full_like(dy_max, 0.002 + 0.003 * sq_t_w), dy_max)
 
             u_dx = torch.rand((n_sq,), device=self.device, generator=self.rng)
             reach_dx = dx_lo + (dx_hi - dx_lo) * u_dx
@@ -654,9 +657,9 @@ class PickupTask:
             q0[sq_m, 27:29] = _rotate_xy(sq_cargo_xy, robot_yaw[sq_m])
             q0[sq_m, 29] = floor_z[sq_m] + 0.0001
 
-            yaw_max = torch.full((n_sq,), 0.16 + (math.pi - 0.16) * sq_t_w, device=self.device)
-            yaw_max = torch.where(is_blue, torch.full_like(yaw_max, 0.08 + (math.pi - 0.08) * sq_t_w), yaw_max)
-            yaw_max = torch.where(is_red, torch.full_like(yaw_max, 0.04 + (math.pi - 0.04) * sq_t_w), yaw_max)
+            yaw_max = torch.full((n_sq,), 0.18 + 0.32 * sq_t_w, device=self.device)
+            yaw_max = torch.where(is_blue, torch.full_like(yaw_max, 0.14 + 0.22 * sq_t_w), yaw_max)
+            yaw_max = torch.where(is_red, torch.full_like(yaw_max, 0.08 + 0.14 * sq_t_w), yaw_max)
             sq_cyaw = (2.0 * torch.rand((n_sq,), device=self.device, generator=self.rng) - 1.0) * yaw_max + robot_yaw[sq_m]
             q0[sq_m, 30:34] = torch.stack(
                 (torch.cos(0.5 * sq_cyaw), torch.zeros_like(sq_cyaw), torch.zeros_like(sq_cyaw), torch.sin(0.5 * sq_cyaw)),
@@ -774,6 +777,9 @@ class PickupTask:
         self.phi_lift[idx] = 0.55 * (c_clr0 / 0.45).clamp(0.0, 1.0) * (dual0 & clean0).float() + 0.45 * ((up0 - 0.65) / 0.33).clamp(0.0, 1.0) * lifted0.float()
         self.phi_zone[idx] = 1.0 - (d_zone / 0.90).clamp(0.0, 1.0)
         self.phi_lower[idx] = (1.0 - (c_clr0 / 0.65).clamp(0.0, 1.0)) * (d_zone <= 0.14).float()
+        self.best_standoff_err[idx] = (d_foot_obj_xy - self.standoff_r).abs() + 0.25 * (1.0 - dir_x0)
+        self.best_pad_tab_d[idx] = torch.minimum(d_tip_tab, d_tip_obj)
+        self.best_zone_d[idx] = d_zone
 
     def _tab_world(self) -> torch.Tensor:
         return self.world.cargo_pos + torch.einsum("nij,nj->ni", self.world.cargo_rot, self.tab_local)
@@ -980,16 +986,24 @@ class PickupTask:
         torso_up = self.world.torso_rot[:, 2, 2]
         torso_z = self.world.qpos[:, 2]
         torso_com_z = self.world.torso_com[:, 2]
-        t_tight = 0.0 if self.progress < 0.20 else min(1.0, (self.progress - 0.20) / 0.45)
-        rom_limit = 0.18 - 0.1792 * t_tight
-        forb_limit = 1.0 - 0.992 * t_tight
+        t_tight = 0.0 if self.progress < 0.25 else min(1.0, (self.progress - 0.25) / 0.50)
+        rom_limit = 0.18 - 0.1790 * t_tight
+        forb_limit = 15.0 - 14.55 * t_tight
         sp_limit = -0.005 + 0.004999 * t_tight
-        up_limit = 0.52 + 0.13 * t_tight
+        up_limit = 0.42 + 0.22 * t_tight
         fault_rom = rom_max > rom_limit
         fault_forb = forb_max > forb_limit
         fault_sp = self_pen_min < sp_limit
         fault_fall = torso_up < up_limit
-        fault = self.world.invalid | fault_rom | fault_forb | fault_sp | fault_fall
+        nonfinite_state = (
+            self.world.invalid
+            | (~torch.isfinite(self.world.qpos).all(dim=-1))
+            | (~torch.isfinite(self.world.qvel).all(dim=-1))
+            | (~torch.isfinite(self.world.cargo_com).all(dim=-1))
+            | (~torch.isfinite(self.world.torso_rot.reshape(self.num_envs, -1)).all(dim=-1))
+            | (~torch.isfinite(self.world.pad_force.reshape(self.num_envs, -1)).all(dim=-1))
+        )
+        fault = nonfinite_state | fault_rom | fault_forb | fault_sp | fault_fall
 
         timeout = (
             (self.is_stand_only & (self.elapsed_s >= 8.0))
@@ -1036,62 +1050,61 @@ class PickupTask:
 
         reward = torch.zeros((self.num_envs,), device=self.device, dtype=torch.float32)
 
-        # Common smoothness, posture, and equalized survival floor (eliminates early-termination suicide)
+        # Common smoothness & safety penalties (no global stand rent or squat up<0.68 penalty during transport)
         act_rate = (raw_clamped - self.prev_raw_action).pow(2).mean(dim=-1).clamp(0.0, 2.0)
         qd_norm = self.world.qvel[:, :26].pow(2).mean(dim=-1).clamp(0.0, 50.0)
         foot_min_load = self.world.foot_load[:, -1].min(dim=-1).values
         airborne_both = self.world.foot_load[:, -1].max(dim=-1).values < 0.5
         lin_v_xy = torch.linalg.norm(self.world.qvel[:, :2], dim=-1)
-        reward += 0.25 * ((torso_up - 0.55) / 0.45).clamp(0.0, 1.0)
-        reward -= 0.025 * act_rate + 0.0015 * qd_norm + 0.30 * airborne_both.float()
-        reward -= 4.0 * (0.68 - torso_up).clamp(0.0, 0.25)
-        reward -= 2.5 * (rom_max / 0.02).clamp(0.0, 1.0) + 0.25 * (rom_max > 0.0006).float()
-        reward -= 2.5 * (forb_max / 2.0).clamp(0.0, 1.0) + 0.30 * (forb_max > 0.006).float()
-        reward -= 2.5 * ((-self_pen_min) / 0.005).clamp(0.0, 1.0)
+        reward -= 0.015 * act_rate + 0.001 * qd_norm + 0.25 * airborne_both.float()
+        reward -= 2.0 * (rom_max / 0.02).clamp(0.0, 1.0) + 0.15 * (rom_max > 0.0009).float()
+        reward -= 1.2 * (forb_max / 1.0).clamp(0.0, 1.0) + 0.08 * (forb_max > 0.35).float()
+        reward -= 1.5 * ((-self_pen_min) / 0.005).clamp(0.0, 1.0)
 
         # Stage 0: Walk/turn to standoff -> balanced descent -> potential pinch -> lift & rise
         s0 = (~in_stand) & (~self.picked_up)
         if bool(s0.any()):
             pre_grasp = (~dual_now).float()
-            to_obj_xy = (self.world.cargo_com[:, :2] - foot_mid_xy) / d_foot_obj_xy.clamp_min(1e-3).unsqueeze(-1)
             too_far = d_foot_obj_xy > (self.standoff_r + 0.055)
             too_close = d_foot_obj_xy < (self.standoff_r - 0.055)
             lat_err_ok = obj_body[:, 1].abs() < 0.045
             already_low = (pad_tip_mid[:, 2] < 0.16) & (d_pad_obj < 0.16)
             need_walk = (too_far | too_close | (dir_obj_x < 0.96) | (~lat_err_ok)) & (~already_low)
-            walk_sign = torch.where(too_close, -torch.ones_like(d_foot_obj_xy), torch.ones_like(d_foot_obj_xy))
-            v_toward_standoff = ((self.world.qvel[:, :2] * to_obj_xy).sum(dim=-1) * walk_sign).clamp(0.0, 0.5)
-            yaw_turn_rate = (self.world.qvel[:, 5] * torch.sign(obj_body[:, 1])).clamp(0.0, 0.8) * (dir_obj_x < 0.96).float()
-            in_reach_zone = (((~need_walk) & (torso_up >= 0.70)) | already_low).float()
+            in_reach_zone = (((~need_walk) & (torso_up >= 0.68)) | already_low).float()
             d_pad_target = torch.minimum(d_pad_tab, d_pad_obj)
 
-            r_foot_diff = 20.0 * (phi_foot_next - self.phi_foot) * pre_grasp
-            r_yaw_diff = 8.0 * (phi_yaw_next - self.phi_yaw) * pre_grasp
-            r_reach_diff = 14.0 * (phi_reach_next - self.phi_reach) * pre_grasp
-            r_squat_diff = 12.0 * (phi_squat_next - self.phi_squat) * in_reach_zone * pre_grasp
-            r_pinch_diff = 10.0 * (phi_pinch_next - self.phi_pinch)
+            # Strictly bounded high-water-mark + potential shaping (max pre-grasp total <= +10 << -25 fault penalty)
+            cur_standoff_err = (d_foot_obj_xy - self.standoff_r).abs() + 0.25 * (1.0 - dir_obj_x)
+            prog_standoff = (self.best_standoff_err - cur_standoff_err).clamp(0.0, 0.15) * need_walk.float() * pre_grasp
+            prog_reach = (self.best_pad_tab_d - d_pad_target).clamp(0.0, 0.15) * in_reach_zone * pre_grasp
+            upd_s0 = s0 & (~dual_now)
+            self.best_standoff_err = torch.where(upd_s0, torch.minimum(self.best_standoff_err, cur_standoff_err), self.best_standoff_err)
+            self.best_pad_tab_d = torch.where(upd_s0, torch.minimum(self.best_pad_tab_d, d_pad_target), self.best_pad_tab_d)
+
+            r_foot_diff = 5.0 * (phi_foot_next - self.phi_foot) * pre_grasp
+            r_yaw_diff = 2.0 * (phi_yaw_next - self.phi_yaw) * pre_grasp
+            r_reach_diff = 4.0 * (phi_reach_next - self.phi_reach) * in_reach_zone * pre_grasp
+            r_squat_diff = 5.0 * (phi_squat_next - self.phi_squat) * in_reach_zone * pre_grasp
+            r_pinch_diff = 12.0 * (phi_pinch_next - self.phi_pinch)
             r_lift_diff = 24.0 * (phi_lift_next - self.phi_lift)
 
-            r_walk = (
-                1.60 * v_toward_standoff * (dir_obj_x > 0.65).float()
-                + 0.85 * yaw_turn_rate
-            ) * need_walk.float() * pre_grasp
-            r_posture = -0.015 * pre_grasp
+            r_walk = (6.0 * prog_standoff + 4.0 * prog_reach) * pre_grasp
+            r_posture = (-0.015 - 2.0 * (0.62 - torso_up).clamp(0.0, 0.20)) * pre_grasp
 
-            # No ground-pinch ongoing rent; cue open beak softly at close range and strongly reward rising with cargo
+            # Cue open beak softly at close range and strongly reward lifting & holding cargo upright
             qb = self.world.qpos[:, self.qadr[BEAK_AXIS]]
             open_frac = (-qb / 0.65).clamp(0.0, 1.0)
             pad_f_max = self.world.pad_force[:, -1].max(dim=-1).values
             near_ready = (d_pad_target < 0.085) & (pad_tip_mid[:, 2] < 0.095) & (pad_f_max < 0.08) & (~dual_now)
-            r_beak = torch.where(near_ready, 0.02 * open_frac, torch.zeros_like(qb))
+            r_beak = torch.where(near_ready, 0.06 * open_frac, torch.zeros_like(qb))
             kick_pen = 0.5 * (cargo_lin_v - 0.35).clamp(0.0, 2.0) * pre_grasp
 
             height_posture_gate = (c_clr / 0.15).clamp(0.0, 1.0) * ((torso_up - 0.68) / 0.22).clamp(0.0, 1.0)
             r_grasp = (
                 r_pinch_diff
                 + r_lift_diff
-                + 2.2 * lifted_now.float() * height_posture_gate
-                + 2.5 * (self.hold_s * lifted_now.float() * (torso_up > 0.72).float())
+                + 1.5 * lifted_now.float() * height_posture_gate
+                + 2.0 * (self.hold_s * lifted_now.float() * (torso_up > 0.72).float())
             )
             r0 = r_foot_diff + r_yaw_diff + r_reach_diff + r_squat_diff + r_walk + r_posture + r_beak - kick_pen + r_grasp
             reward = torch.where(s0, reward + r0, reward)
@@ -1105,43 +1118,40 @@ class PickupTask:
             self.picked_up[revoke_pick] = False
             self.hold_s[revoke_pick] = 0.0
             self.carry_drop_s[revoke_pick] = 0.0
+            self.best_standoff_err[revoke_pick] = (d_foot_obj_xy[revoke_pick] - self.standoff_r).abs() + 0.25 * (1.0 - dir_obj_x[revoke_pick])
+            self.best_pad_tab_d[revoke_pick] = torch.minimum(d_pad_tab[revoke_pick], d_pad_obj[revoke_pick])
         if bool(s2.any()):
-            dir_zone_x = zone_body[:, 0] / torch.linalg.norm(zone_body[:, :2], dim=-1).clamp_min(1e-3)
             far_from_zone = d_cargo_zone > 0.14
             on_floor_at_goal = at_goal & (cgf_last >= 0.5 * self.world.cargo_weights)
             qb = self.world.qpos[:, self.qadr[BEAK_AXIS]]
             open_frac = (-qb / 0.65).clamp(0.0, 1.0)
             holding_cargo = (dual_now | (c_clr > 0.03)).float()
 
-            to_zone_xy = (self.zone_xy - self.world.cargo_com[:, :2]) / d_cargo_zone.clamp_min(1e-3).unsqueeze(-1)
-            v_to_zone = (self.world.qvel[:, :2] * to_zone_xy).sum(dim=-1).clamp(0.0, 0.5)
-            yaw_zone_rate = (self.world.qvel[:, 5] * torch.sign(zone_body[:, 1])).clamp(0.0, 0.8) * (dir_zone_x < 0.90).float()
+            prog_zone = (self.best_zone_d - d_cargo_zone).clamp(0.0, 0.15) * holding_cargo
+            self.best_zone_d = torch.where(s2 & holding_cargo.bool(), torch.minimum(self.best_zone_d, d_cargo_zone), self.best_zone_d)
 
-            r_carry_diff = 28.0 * (phi_zone_next - self.phi_zone) * holding_cargo
-            r_lower_diff = 22.0 * (phi_lower_next - self.phi_lower)
+            r_carry_diff = 16.0 * (phi_zone_next - self.phi_zone) * holding_cargo
+            r_lower_diff = 14.0 * (phi_lower_next - self.phi_lower)
             r_far = (
-                2.2 * lifted_now.float() * (torso_up > 0.78).float()
-                + 1.8 * v_to_zone * (dir_zone_x > 0.55).float() * holding_cargo
-                + 0.85 * yaw_zone_rate * holding_cargo
+                24.0 * prog_zone
+                + 0.25 * lifted_now.float() * (torso_up > 0.78).float()
+                - 2.5 * (0.82 - torso_up).clamp(0.0, 0.30)
+                - 0.02
                 - 0.80 * dropped_early.float()
                 - 4.00 * revoke_pick.float()
             )
+            # Keep ongoing lower/settle per-step rewards strictly below post-place stand so policy completes release
             near_z = (d_cargo_zone <= 0.14).float()
             r_lower = near_z * (
-                1.2 * torch.exp(-14.0 * d_cargo_zone)
-                + 1.5 * phi_lower_next
-                + 1.2 * torch.exp(-8.0 * c_clr.clamp_min(0.0)) * torch.exp(-10.0 * d_cargo_zone)
-                + 1.5 * at_goal.float()
-                + 1.2 * open_frac * (c_clr < 0.04).float() * (d_cargo_zone <= 0.10).float()
+                0.15 * torch.exp(-10.0 * d_cargo_zone)
+                + 0.12 * at_goal.float()
+                + 0.15 * open_frac * (c_clr < 0.04).float() * (d_cargo_zone <= 0.10).float()
+                - 0.02
             )
             r_settled = (
-                1.6 * torch.exp(-18.0 * d_cargo_zone)
-                + 1.2 * torch.exp(-4.0 * rcf_max)
-                + 0.8 * (rcf_max <= 0.02).float()
-                + 2.2 * settled_now.float()
-                + 1.8 * (self.placed_s * settled_now.float())
-                + 1.0 * torch.exp(-25.0 * (torso_z - float(self.stand_robot_q[2])).abs())
-                + 1.0 * torch.exp(-25.0 * (1.0 - torso_up))
+                0.15 * torch.exp(-14.0 * d_cargo_zone)
+                + 0.25 * settled_now.float()
+                + 0.35 * (self.placed_s * settled_now.float())
             )
             r_zone_stage = torch.where(
                 far_from_zone,
@@ -1150,15 +1160,15 @@ class PickupTask:
             )
             reward = torch.where(s2, reward + r_carry_diff + r_lower_diff + r_zone_stage, reward)
 
-        # Stage 3: Quiet upright STAND (matched baseline scale so critic value stays smooth)
+        # Stage 3: Quiet upright STAND (strictly higher than stalling in lower/settle)
         if bool(in_stand.any()):
             drift = torch.linalg.norm(self.world.torso_pos[:, :2] - self.stand_anchor_xy, dim=-1)
             qb_abs = self.world.qpos[:, self.qadr[BEAK_AXIS]].abs()
             lin_xy = lin_v_xy.clamp(0.0, 3.0)
             ang_norm = torch.linalg.norm(self.world.qvel[:, 3:6], dim=-1).clamp(0.0, 8.0)
             r_st = (
-                0.15 * torch.exp(-25.0 * (torso_z - float(self.stand_robot_q[2])).abs())
-                + 0.10 * torch.exp(-35.0 * (1.0 - torso_up))
+                0.20 * torch.exp(-25.0 * (torso_z - float(self.stand_robot_q[2])).abs())
+                + 0.15 * torch.exp(-35.0 * (1.0 - torso_up))
                 + 0.10 * torch.exp(-20.0 * drift)
                 + 0.05 * (foot_min_load > 0.5).float()
                 + 0.05 * torch.exp(-20.0 * qb_abs)
@@ -1167,21 +1177,37 @@ class PickupTask:
             )
             reward = torch.where(in_stand, reward + r_st, reward)
 
-        # Non-repeatable milestone bonuses + safety termination penalty
-        reward += 5.0 * just_dual.float() + 8.0 * just_lifted.float() + 35.0 * just_picked.float() + 50.0 * just_placed.float()
-        reward -= 15.0 * fault.float()
+        # Non-repeatable milestone bonuses + safety termination penalty (-25 prevents suicide-harvesting shaping)
+        reward += 15.0 * just_dual.float() + 25.0 * just_lifted.float() + 60.0 * just_picked.float() + 140.0 * just_placed.float()
+        reward -= 25.0 * fault.float()
 
-        self.phi_foot.copy_(phi_foot_next)
-        self.phi_yaw.copy_(phi_yaw_next)
-        self.phi_reach.copy_(phi_reach_next)
-        self.phi_squat.copy_(phi_squat_next)
-        self.phi_pinch.copy_(phi_pinch_next)
-        self.phi_lift.copy_(phi_lift_next)
-        self.phi_zone.copy_(phi_zone_next)
-        self.phi_lower.copy_(phi_lower_next)
+        clean_fin = ~nonfinite_state
+        reward = torch.where(clean_fin & torch.isfinite(reward), reward, torch.full_like(reward, -25.0))
+        reward = reward.clamp(-60.0, 220.0)
+
+        self.phi_foot.copy_(torch.where(clean_fin & torch.isfinite(phi_foot_next), phi_foot_next, self.phi_foot))
+        self.phi_yaw.copy_(torch.where(clean_fin & torch.isfinite(phi_yaw_next), phi_yaw_next, self.phi_yaw))
+        self.phi_reach.copy_(torch.where(clean_fin & torch.isfinite(phi_reach_next), phi_reach_next, self.phi_reach))
+        self.phi_squat.copy_(torch.where(clean_fin & torch.isfinite(phi_squat_next), phi_squat_next, self.phi_squat))
+        self.phi_pinch.copy_(torch.where(clean_fin & torch.isfinite(phi_pinch_next), phi_pinch_next, self.phi_pinch))
+        self.phi_lift.copy_(torch.where(clean_fin & torch.isfinite(phi_lift_next), phi_lift_next, self.phi_lift))
+        self.phi_zone.copy_(torch.where(clean_fin & torch.isfinite(phi_zone_next), phi_zone_next, self.phi_zone))
+        self.phi_lower.copy_(torch.where(clean_fin & torch.isfinite(phi_lower_next), phi_lower_next, self.phi_lower))
         self.prev_raw_action.copy_(raw_clamped)
 
         terminal_obs = self.observe()
+        bad_term = (
+            nonfinite_state
+            | (~torch.isfinite(terminal_obs["actor"]).all(dim=-1))
+            | (~torch.isfinite(terminal_obs["privileged"]).all(dim=-1))
+        )
+        if bool(bad_term.any()):
+            fault |= bad_term
+            timeout &= ~fault
+            done = fault | timeout
+            reward = torch.where(bad_term, torch.full_like(reward, -25.0), reward)
+            terminal_obs["actor"] = torch.nan_to_num(terminal_obs["actor"], nan=0.0, posinf=0.0, neginf=0.0)
+            terminal_obs["privileged"] = torch.nan_to_num(terminal_obs["privileged"], nan=0.0, posinf=0.0, neginf=0.0)
 
         # Task metrics (keys ending in _mean are normalized by transitions_per_update in run_ppo_loop)
         not_stand = (~self.is_stand_only).float()
@@ -1194,26 +1220,31 @@ class PickupTask:
             + 0.15 * self.place_done.float()
         ) * not_stand
         stats: dict[str, torch.Tensor] = {
-            "stage_progress_mean": stage_prog,
-            "full_prog_mean": stage_prog * is_full,
-            "dual_rate_mean": dual_now.float() * not_stand,
-            "lifted_rate_mean": lifted_now.float() * not_stand,
-            "picked_up_frac_mean": self.picked_up.float() * not_stand,
-            "placed_frac_mean": self.place_done.float() * not_stand,
-            "pad_tab_dist_mean": d_pad_tab * not_stand,
-            "cargo_zone_dist_mean": d_cargo_zone * not_stand,
-            "rom_faults": fault_rom.float(),
-            "forb_faults": fault_forb.float(),
-            "sp_faults": fault_sp.float(),
-            "fall_faults": fault_fall.float(),
-            "picked_events": just_picked.float(),
-            "placed_events": just_placed.float(),
-            "overflow": (self.world.overflow != 0).float(),
+            k: torch.nan_to_num(v, nan=0.0, posinf=0.0, neginf=0.0)
+            for k, v in {
+                "stage_progress_mean": stage_prog,
+                "full_prog_mean": stage_prog * is_full,
+                "dual_rate_mean": dual_now.float() * not_stand,
+                "lifted_rate_mean": lifted_now.float() * not_stand,
+                "picked_up_frac_mean": self.picked_up.float() * not_stand,
+                "placed_frac_mean": self.place_done.float() * not_stand,
+                "pad_tab_dist_mean": d_pad_tab * not_stand,
+                "cargo_zone_dist_mean": d_cargo_zone * not_stand,
+                "rom_faults": fault_rom.float(),
+                "forb_faults": fault_forb.float(),
+                "sp_faults": fault_sp.float(),
+                "fall_faults": fault_fall.float(),
+                "picked_events": just_picked.float(),
+                "placed_events": just_placed.float(),
+                "overflow": (self.world.overflow != 0).float(),
+            }.items()
         }
 
         if bool(done.any()):
             self.reset(done)
         obs_after = self.observe()
+        obs_after["actor"] = torch.nan_to_num(obs_after["actor"], nan=0.0, posinf=0.0, neginf=0.0)
+        obs_after["privileged"] = torch.nan_to_num(obs_after["privileged"], nan=0.0, posinf=0.0, neginf=0.0)
         return obs_after, terminal_obs, reward, done, timeout, stats
 
     def snapshot(self) -> dict[str, Any]:
@@ -1250,6 +1281,9 @@ class PickupTask:
                     "phi_lift",
                     "phi_zone",
                     "phi_lower",
+                    "best_standoff_err",
+                    "best_pad_tab_d",
+                    "best_zone_d",
                 )
             },
         }

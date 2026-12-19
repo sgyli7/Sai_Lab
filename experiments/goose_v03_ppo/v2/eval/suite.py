@@ -7,6 +7,7 @@ blind gates on official CPU 200 Hz MuJoCo 3.15.0 (strictly forbidding train-* te
 from __future__ import annotations
 
 import os
+import sys
 
 if os.environ.get("GOOSE_EVAL_KEEP_CUDA_FOR_EGL") != "1":
     os.environ.setdefault("CUDA_VISIBLE_DEVICES", "")
@@ -15,7 +16,8 @@ os.environ.setdefault("OMP_NUM_THREADS", "1")
 os.environ.setdefault("MKL_NUM_THREADS", "1")
 os.environ.setdefault("NUMEXPR_NUM_THREADS", "1")
 os.environ.setdefault("MALLOC_ARENA_MAX", "2")
-os.environ.setdefault("MUJOCO_GL", "egl")
+if sys.platform != "win32":
+    os.environ.setdefault("MUJOCO_GL", "egl")
 
 import argparse
 from concurrent.futures import ProcessPoolExecutor
@@ -25,7 +27,6 @@ import math
 from multiprocessing import get_context
 from pathlib import Path
 import re
-import sys
 import time
 from typing import Any, Sequence
 

@@ -5,7 +5,10 @@ from __future__ import annotations
 import argparse
 from contextlib import contextmanager
 from dataclasses import asdict
-import fcntl
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None  # type: ignore[assignment]
 import json
 import math
 import os
@@ -33,11 +36,13 @@ def _gb10_lock(enabled: bool) -> Iterator[None]:
         return
     GB10_LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
     with GB10_LOCK_PATH.open("a+", encoding="utf-8") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
+        if fcntl is not None:
+            fcntl.flock(handle, fcntl.LOCK_EX)
         try:
             yield
         finally:
-            fcntl.flock(handle, fcntl.LOCK_UN)
+            if fcntl is not None:
+                fcntl.flock(handle, fcntl.LOCK_UN)
 
 
 def _prepare_init_resume(

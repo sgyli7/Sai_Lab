@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -742,4 +743,5 @@ def test_pickup_cli_cf_flag_and_colab_eval_helpers(tmp_path):
     probe_script = _render_deps_probe_script()
     assert "eval " not in probe_script
     assert "/tmp/colab_nvidia_egl.json" in probe_script
-    subprocess.run(["bash", "-n"], input=probe_script, text=True, check=True)
+    if shutil.which("bash"):
+        subprocess.run(["bash", "-n"], input=probe_script.replace("\r\n", "\n").encode("utf-8"), check=True)

@@ -1,0 +1,31 @@
+# Python / pytest / MuJoCo build & runtime caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+.scratch/
+MUJOCO_LOG.TXT
+
+# Rust build outputs & logs
+target/
+build/
+logs/
+
+# Large training checkpoints, raw rollouts, logs & uncompressed videos
+*.pt
+*.npz
+*.jsonl
+*.mp4
+*.avi
+*.mkv
+
+# Frozen external bundles & intermediate multi-run PPO directories
+Bevy_Sim2Sim/artifacts/goose_v03r3_280_handoff_20261130/
+Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_20261202/
+Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v2_20261211/
+Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v3/*/*/
+Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v3/wave*_pack_summary.json
+Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v3/wave*_summary.json
+Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v3/standup/standup_fixtures_*.json
+

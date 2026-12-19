@@ -17,7 +17,6 @@ from time import perf_counter
 import numpy as np
 import torch
 
-from ...batchdrive import BatchDrive
 from ...fast_world import FastWorld, PLANE315_SHA
 from ...gait_rhythm import terrain_starts
 from ...plant import NativeWorld, SUBSTEPS, load_model, write_json
@@ -47,6 +46,7 @@ def run_hfield_gpu_audit(
 ) -> dict:
     """Measure MJWarp 3.15.0 hfield 1-step parity vs CPU MuJoCo 3.15.0 and policy_sps on GPU."""
     import warp as wp
+    from ...batchdrive import BatchDrive
 
     wp.config.deterministic = wp.DeterministicMode.NOT_GUARANTEED
     wp.config.deterministic_max_records = 32

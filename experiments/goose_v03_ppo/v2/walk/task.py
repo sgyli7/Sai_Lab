@@ -415,7 +415,7 @@ class WalkTask:
             # Keep quiet beak & upper early stabilization clean even from update 0
             upper_on = upper_on & (self._rand_u(m) < (0.50 + 0.50 * min(1.0, self.progress / 0.15)))
         self.upper_active[idx] = upper_on
-        self.upper_beak_probe[idx] = upper_on & (self._rand_u(m) < 0.15)
+        self.upper_beak_probe[idx] = upper_on & (self._rand_u(m) < 0.50)
         self.upper_sync[idx] = self._rand_u(m) < 0.55
         self.upper_freq[idx] = 0.18 + 0.22 * self._rand_u(m, 6)
         self.upper_phase[idx] = (self._rand_u(m, 6) * 2.0 * math.pi)
@@ -817,49 +817,69 @@ class WalkTask:
 
             td_l = touchdown[:, 0] & (~touchdown[:, 1])
             td_r = touchdown[:, 1] & (~touchdown[:, 0])
-            alt_td_l = td_l & (self.last_td_side != 0) & (~is_stand)
-            alt_td_r = td_r & (self.last_td_side != 1) & (~is_stand)
+            cos_ok_l = clock_cos < 0.25
+            cos_ok_r = clock_cos > -0.25
+            alt_td_l = td_l & (self.last_td_side != 0) & (~is_stand) & cos_ok_l
+            alt_td_r = td_r & (self.last_td_side != 1) & (~is_stand) & cos_ok_r
             air_q = (
-                ((self.cur_air_ticks.float() - 5.0) / 11.0).clamp(0.0, 1.0).square()
+                ((self.cur_air_ticks.float() - 3.0) / 11.0).clamp(0.0, 1.0)
                 * (1.0 - ((self.cur_air_ticks.float() - 26.0) / 8.0).clamp(0.0, 1.0))
             )
-            clr_q = (self.peak_swing_clear / 0.028).clamp(0.0, 1.0)
-            stance_q = ((self.last_stance_ticks.float() - 6.0) / 12.0).clamp(0.0, 1.0).square()
+            clr_q = (self.peak_swing_clear / 0.024).clamp(0.0, 1.0)
+            stance_q = ((self.last_stance_ticks.float() - 4.0) / 14.0).clamp(0.0, 1.0)
             step_q_pair = air_q * clr_q * stance_q
-            step_q_l = torch.where(alt_td_l, step_q_pair[:, 0], torch.zeros_like(clock_sin))
-            step_q_r = torch.where(alt_td_r, step_q_pair[:, 1], torch.zeros_like(clock_sin))
+            step_q_l = torch.where(
+                alt_td_l,
+                step_q_pair[:, 0] * (0.35 + 0.65 * (-clock_cos).clamp(0.0, 1.0)),
+                torch.zeros_like(clock_sin),
+            )
+            step_q_r = torch.where(
+                alt_td_r,
+                step_q_pair[:, 1] * (0.35 + 0.65 * clock_cos.clamp(0.0, 1.0)),
+                torch.zeros_like(clock_sin),
+            )
             step_q = torch.maximum(step_q_l, step_q_r)
             valid_step_l = alt_td_l
             alt_td = alt_td_l | alt_td_r
             same_td = (
                 ((touchdown[:, 0] & (self.last_td_side == 0)) | (touchdown[:, 1] & (self.last_td_side == 1)))
                 & (~is_stand)
-                & (self.seg_steps >= 15)
+                & (self.seg_steps >= 10)
             )
+            wrong_half_td = ((td_l & (~cos_ok_l)) | (td_r & (~cos_ok_r))) & (~is_stand) & (self.seg_steps >= 10)
 
-            chatter_td_l = (
-                touchdown[:, 0]
-                & ((self.cur_air_ticks[:, 0] < 9) | (self.peak_clean_air_ticks[:, 0] < 6) | (self.last_td_side == 0))
-                & (~is_stand)
-                & (self.seg_steps >= 15)
+            short_l = touchdown[:, 0] & ((self.cur_air_ticks[:, 0] < 10) | (self.peak_clean_air_ticks[:, 0] < 6))
+            short_r = touchdown[:, 1] & ((self.cur_air_ticks[:, 1] < 10) | (self.peak_clean_air_ticks[:, 1] < 6))
+            chatter_td = (short_l | short_r | same_td | wrong_half_td) & (~is_stand) & (self.seg_steps >= 10)
+            short_sev_l = torch.where(
+                short_l, ((11.0 - self.cur_air_ticks[:, 0].float()) / 10.0).clamp(0.30, 1.0), 0.0
             )
-            chatter_td_r = (
-                touchdown[:, 1]
-                & ((self.cur_air_ticks[:, 1] < 9) | (self.peak_clean_air_ticks[:, 1] < 6) | (self.last_td_side == 1))
-                & (~is_stand)
-                & (self.seg_steps >= 15)
+            short_sev_r = torch.where(
+                short_r, ((11.0 - self.cur_air_ticks[:, 1].float()) / 10.0).clamp(0.30, 1.0), 0.0
             )
-            chatter_td = chatter_td_l | chatter_td_r
+            chatter_sev = torch.where(
+                chatter_td,
+                torch.maximum(
+                    torch.maximum(short_sev_l, short_sev_r),
+                    torch.where(same_td | wrong_half_td, 1.5, 0.0),
+                ),
+                torch.zeros_like(clock_sin),
+            )
 
             self.last_td_side = torch.where(
                 td_l & (~is_stand),
                 torch.zeros_like(self.last_td_side),
                 torch.where(td_r & (~is_stand), torch.ones_like(self.last_td_side), self.last_td_side),
             )
+            stance_timeout = (~is_stand) & (self.seg_steps >= 36) & (self.cur_stance_ticks.min(dim=1).values > 34)
             self.stately_step_ema = torch.where(
                 alt_td,
-                0.75 * self.stately_step_ema + 0.25 * step_q,
-                torch.where(same_td, 0.75 * self.stately_step_ema, self.stately_step_ema),
+                0.72 * self.stately_step_ema + 0.28 * step_q,
+                torch.where(
+                    chatter_td,
+                    0.75 * self.stately_step_ema,
+                    torch.where(stance_timeout, 0.94 * self.stately_step_ema, self.stately_step_ema),
+                ),
             )
 
             clean_air_now = (mean_load < 6.0) & (mean_clear > 0.008)
@@ -878,19 +898,27 @@ class WalkTask:
             )
             self.prev_foot_contact = foot_contact
 
-            wp_left_swing = torch.maximum(
+            w_l_swing = ((clock_sin - 0.28) / 0.22).clamp(0.0, 1.0)
+            w_r_swing = ((-clock_sin - 0.28) / 0.22).clamp(0.0, 1.0)
+            w_ds = (1.0 - w_l_swing - w_r_swing).clamp(0.0, 1.0)
+
+            l_stance_q = (mean_load[:, 0] / 38.0).clamp(0.0, 1.0)
+            r_stance_q = (mean_load[:, 1] / 38.0).clamp(0.0, 1.0)
+            l_unload_q = (1.0 - mean_load[:, 0] / 12.0).clamp(0.0, 1.0)
+            r_unload_q = (1.0 - mean_load[:, 1] / 12.0).clamp(0.0, 1.0)
+            l_clr_q = (mean_clear[:, 0] / 0.025).clamp(0.0, 1.0)
+            r_clr_q = (mean_clear[:, 1] / 0.025).clamp(0.0, 1.0)
+
+            bad_l_swing = torch.maximum(
                 (1.0 - mean_load[:, 1] / 35.0).clamp(0.0, 1.0),
-                (mean_load[:, 0] / 25.0).clamp(0.0, 1.0),
+                ((mean_load[:, 0] - 8.0) / 28.0).clamp(0.0, 1.0),
             )
-            wp_right_swing = torch.maximum(
+            bad_r_swing = torch.maximum(
                 (1.0 - mean_load[:, 0] / 35.0).clamp(0.0, 1.0),
-                (mean_load[:, 1] / 25.0).clamp(0.0, 1.0),
+                ((mean_load[:, 1] - 8.0) / 28.0).clamp(0.0, 1.0),
             )
-            wrong_phase_err = torch.where(
-                clock_sin > 0.45,
-                wp_left_swing,
-                torch.where(clock_sin < -0.45, wp_right_swing, torch.zeros_like(clock_sin)),
-            )
+            seg_ramp = (self.seg_steps.float() / 10.0).clamp(0.0, 1.0)
+            wrong_phase_err = (w_l_swing * bad_l_swing + w_r_swing * bad_r_swing) * seg_ramp
 
             bilateral = leg_loaded.all(dim=1)
             min_sub_max_load = foot_load.max(dim=2).values.min(dim=1).values
@@ -900,33 +928,24 @@ class WalkTask:
             flight_flag = (min_sub_max_load <= 10.0).float()
 
             phase_swing_left = clock_sin > 0.0
-            phase_lock_q = torch.where(
-                clock_sin > 0.35,
-                (mean_load[:, 1] / 40.0).clamp(0.0, 1.0) * (1.0 - mean_load[:, 0] / 12.0).clamp(0.0, 1.0),
-                torch.where(
-                    clock_sin < -0.35,
-                    (mean_load[:, 0] / 40.0).clamp(0.0, 1.0) * (1.0 - mean_load[:, 1] / 12.0).clamp(0.0, 1.0),
-                    (min_both_load / 35.0).clamp(0.0, 1.0) * motion_gate,
-                ),
+            phase_lock_q = (
+                w_l_swing * r_stance_q * l_unload_q * (0.30 + 0.70 * (mean_clear[:, 0] / 0.010).clamp(0.0, 1.0))
+                + w_r_swing * l_stance_q * r_unload_q * (0.30 + 0.70 * (mean_clear[:, 1] / 0.010).clamp(0.0, 1.0))
+                + w_ds * (min_both_load / 30.0).clamp(0.0, 1.0) * motion_gate
             )
             self.phase_lock_ema = torch.where(
                 ~is_stand,
                 0.98 * self.phase_lock_ema + 0.02 * phase_lock_q,
                 self.phase_lock_ema,
             )
-            swing_unload_q = torch.where(
-                clock_sin > 0.28,
-                (mean_load[:, 1] / 35.0).clamp(0.0, 1.0) * (1.0 - mean_load[:, 0] / 18.0).clamp(0.0, 1.0),
-                torch.where(
-                    clock_sin < -0.28,
-                    (mean_load[:, 0] / 35.0).clamp(0.0, 1.0) * (1.0 - mean_load[:, 1] / 18.0).clamp(0.0, 1.0),
-                    torch.zeros_like(clock_sin),
-                ),
+            swing_unload_q = (
+                w_l_swing * r_stance_q * l_unload_q * (0.40 + 0.60 * l_clr_q)
+                + w_r_swing * l_stance_q * r_unload_q * (0.40 + 0.60 * r_clr_q)
             )
-            swing_or_ds_q = torch.where(
-                clock_sin.abs() > 0.28,
-                swing_unload_q,
-                (min_both_load / 35.0).clamp(0.0, 1.0),
+            swing_or_ds_q = (
+                w_l_swing * r_stance_q * l_unload_q
+                + w_r_swing * l_stance_q * r_unload_q
+                + w_ds * (min_both_load / 35.0).clamp(0.0, 1.0)
             )
             target_clear = 0.030 * ((clock_sin.abs() - 0.30) / 0.70).clamp(0.0, 1.0)
             swing_side_clear = torch.where(phase_swing_left, mean_clear[:, 0], mean_clear[:, 1])
@@ -945,7 +964,7 @@ class WalkTask:
                 * (clock_sin.abs() > 0.28).float()
             )
             swing_knee_bonus = swing_leg_unloaded * ((swing_knee_abs - 0.25) / 0.40).clamp(0.0, 1.0)
-            ds_bridge = (clock_sin.abs() <= 0.28).float() * (min_both_load / 35.0).clamp(0.0, 1.0)
+            ds_bridge = w_ds * (min_both_load / 35.0).clamp(0.0, 1.0)
             mean_slip = (slip_speed.mean(dim=1) * mean_load.clamp_min(0.0)).sum(dim=-1) / mean_load.sum(dim=-1).clamp_min(1.0)
         else:
             bilateral = torch.ones(self.num_envs, device=self.device, dtype=torch.bool)
@@ -957,6 +976,7 @@ class WalkTask:
             valid_step_l = torch.zeros(self.num_envs, device=self.device, dtype=torch.bool)
             step_q = torch.zeros(self.num_envs, device=self.device, dtype=torch.float32)
             chatter_td = torch.zeros(self.num_envs, device=self.device, dtype=torch.bool)
+            chatter_sev = torch.zeros_like(clock_sin)
             dz_feet = foot_pos[:, 0, 2] - foot_pos[:, 1, 2]
             swing_unload_q = torch.where(
                 clock_sin > 0.28,
@@ -978,9 +998,9 @@ class WalkTask:
 
         # --- REWARD (positive-dominant bounded stately 0.95 Hz: Fall -10 << Freeze +0.39 < Shuffle +0.75 <<< Stately +4.80) ---
         hw_w = 0.15 + 0.85 * min(1.0, max(0.0, self.progress))
-        gait_ramp = max(0.0, min(1.0, (self.progress - 0.16) / 0.24))
-        cadence_gate = 0.50 * self.stately_step_ema + 0.50 * self.phase_lock_ema
-        vel_mult = 1.0 - 0.65 * gait_ramp * (1.0 - cadence_gate)
+        gait_ramp = min(1.0, 0.35 + 0.65 * min(1.0, max(0.0, self.progress) / 0.20))
+        cadence_gate = 0.45 * self.stately_step_ema + 0.55 * self.phase_lock_ema
+        vel_mult = 1.0 - 0.72 * gait_ramp * (1.0 - cadence_gate)
         base_alive = torch.where(is_stand, 0.65 * up_gate, 0.25 * up_gate)
 
         neck_err = (q_j[:, :5] - self.command[:, UPPER_CMD_START : UPPER_CMD_START + 5]) / self.upper_amp[:5]
@@ -1040,16 +1060,20 @@ class WalkTask:
             + 0.15 * (orth_vel / 0.05).square().clamp_max(2.0) * straight_walk.float()
             + 0.25 * (lin_err_sq / (0.045 ** 2)).clamp_max(2.0) * in_place_turn.float()
         )
-        stately_vel_bonus = 1.80 * vel_kern_sharp * (0.15 + 0.85 * cadence_gate) * (0.35 + 0.65 * swing_or_ds_q)
+        stately_vel_bonus = 1.85 * vel_kern_sharp * (0.10 + 0.90 * cadence_gate) * (0.25 + 0.75 * swing_or_ds_q)
 
         dir_world_xy = dir_xy[:, 0:1] * fwd + dir_xy[:, 1:2] * left
-        foot_delta_world = torch.where(
-            (clock_sin > 0.0).unsqueeze(-1),
-            foot_pos[:, 0, :2] - foot_pos[:, 1, :2],
-            foot_pos[:, 1, :2] - foot_pos[:, 0, :2],
+        neutral_offset_world = torch.where((clock_sin > 0.0).unsqueeze(-1), 0.28 * left, -0.28 * left)
+        foot_delta_world = (
+            torch.where(
+                (clock_sin > 0.0).unsqueeze(-1),
+                foot_pos[:, 0, :2] - foot_pos[:, 1, :2],
+                foot_pos[:, 1, :2] - foot_pos[:, 0, :2],
+            )
+            - neutral_offset_world
         )
         lead = (foot_delta_world * dir_world_xy).sum(dim=-1)
-        target_lead = (cmd_xy_norm / (2.0 * max(self.phase_hz, 0.2))).clamp(0.10, 0.24)
+        target_lead = (cmd_xy_norm / (2.0 * max(self.phase_hz, 0.2))).clamp(0.08, 0.24)
         lead_window = (
             (clock_sin * clock_cos < 0.0)
             & (clock_sin.abs() > 0.25)
@@ -1063,14 +1087,18 @@ class WalkTask:
             torch.zeros_like(lead),
         )
         phase_gait_bonus = (
-            (0.75 * swing_unload_q + 0.65 * swing_clear_q + 0.25 * swing_knee_bonus + 0.55 * lead_bonus) * up_gate
+            (1.10 * swing_unload_q + 0.75 * swing_clear_q + 0.25 * swing_knee_bonus + 0.65 * lead_bonus) * up_gate
             + (0.30 * ds_bridge * motion_gate * up_gate)
         )
 
-        td_delta_world = torch.where(
-            valid_step_l.unsqueeze(-1),
-            foot_pos[:, 0, :2] - foot_pos[:, 1, :2],
-            foot_pos[:, 1, :2] - foot_pos[:, 0, :2],
+        td_neutral_world = torch.where(valid_step_l.unsqueeze(-1), 0.28 * left, -0.28 * left)
+        td_delta_world = (
+            torch.where(
+                valid_step_l.unsqueeze(-1),
+                foot_pos[:, 0, :2] - foot_pos[:, 1, :2],
+                foot_pos[:, 1, :2] - foot_pos[:, 0, :2],
+            )
+            - td_neutral_world
         )
         td_lead = (td_delta_world * dir_world_xy).sum(dim=-1)
         td_lead_factor = torch.where(
@@ -1078,9 +1106,9 @@ class WalkTask:
             0.50 + 0.50 * torch.exp(-((td_lead - target_lead) / 0.08) ** 2),
             torch.ones_like(td_lead),
         )
-        step_event_bonus = 2.40 * step_q * walk_fit * td_lead_factor
-        chatter_cost = gait_ramp * 1.20 * chatter_td.float()
-        wrong_phase_cost = gait_ramp * 0.70 * wrong_phase_err
+        step_event_bonus = 3.00 * step_q * walk_fit * td_lead_factor
+        chatter_cost = gait_ramp * 1.40 * chatter_sev
+        wrong_phase_cost = gait_ramp * 1.60 * wrong_phase_err
         stall_pen = 0.35 * ((self.seg_steps >= 30) & (self.stance_ticks > 28).all(dim=1) & (xy_on | yaw_on) & (~is_stand)).float()
         walk_h_pen = 0.45 * ((0.292 - rel_com_z) / 0.030).clamp(0.0, 1.5).square()
 
@@ -1096,42 +1124,49 @@ class WalkTask:
             - walk_h_pen
         ) * (xy_on | yaw_on).float()
 
-        # 2. Stand stillness + full height + bounded transient braking (never negative cliff)
+        # 2. Stand stillness + upright posture + full height + bounded transient braking
         anchor_dist = torch.linalg.norm(com[:, :2] - self.stop_anchor_xy, dim=-1)
         stand_settled_ok = stop_settled & (~push_now)
+        sin_tilt = (rot[:, 2, 0].square() + rot[:, 2, 1].square()).clamp_min(0.0).sqrt()
         stand_pos = (
             0.50 * bilateral.float() * torch.exp(-(v_xy_norm / 0.03) ** 2)
             + 0.25 * torch.exp(-(wz_b / 0.10) ** 2)
             + 0.45 * torch.exp(-((rel_com_z - TARGET_STAND_COM_REL_Z) / 0.006) ** 2)
+            + 0.45 * torch.exp(-(sin_tilt / 0.035) ** 2)
             + 0.55 * stand_settled_ok.float() * bilateral.float() * torch.exp(-(anchor_dist / 0.006) ** 2)
         )
         stand_pen = torch.where(
             stand_settled_ok,
             0.55 * (anchor_dist / 0.010).clamp(0.0, 2.0)
             + 0.35 * ((v_xy_norm - 0.002) / 0.020).clamp(0.0, 1.5)
+            + 2.50 * sin_tilt.clamp(0.0, 0.35)
             + hw_w * 0.45 * (1.0 - min_both_load / 45.0).clamp(0.0, 1.0)
             + hw_w * 0.45 * ((0.3215 - rel_com_z) / 0.015).clamp(0.0, 1.5),
-            0.25 * (v_xy_norm / 0.25).clamp(0.0, 1.5),
+            0.25 * (v_xy_norm / 0.25).clamp(0.0, 1.5) + 1.00 * sin_tilt.clamp(0.0, 0.35),
         )
         stand_reward = stand_pos - stand_pen
 
         # 3. Bounded hardware, flight, knee hyperextension guard, and safety penalties
         beak_cmd = self.command[:, BEAK_COMMAND]
         beak_pen = (
-            torch.where(beak_cmd != 0.0, 1.5 * targets[:, 5].square(), torch.zeros_like(beak_cmd))
+            torch.where(
+                beak_cmd != 0.0,
+                6.0 * targets[:, 5].abs() + 0.5 * ((0.40 - raw_t[:, 5]).clamp(0.0, 1.4) / 1.4),
+                torch.zeros_like(beak_cmd),
+            )
             + 4.0 * beak_hinge_ex
             + 3.0 * beak_rotor_pos
             + 0.015 * qd_j[:, 5].square()
-        ).clamp(0.0, 0.25)
+        ).clamp(0.0, 0.50)
 
         flight_pen = hw_w * (2.50 * flight_sub.float().mean(dim=-1) + 0.80 * (min_sub_max_load <= 10.0).float())
         if foot_load is not None:
             walk_near_flight = torch.where(
                 is_stand,
                 torch.zeros_like(min_sub_max_load),
-                gait_ramp
+                hw_w
                 * (
-                    0.45 * ((45.0 - min_sub_max_load) / 45.0).clamp(0.0, 1.0).square()
+                    0.85 * ((50.0 - min_sub_max_load) / 50.0).clamp(0.0, 1.0).square()
                     + 0.30 * ((140.0 - min_sub_total_load) / 140.0).clamp(0.0, 1.0).square()
                 ),
             )

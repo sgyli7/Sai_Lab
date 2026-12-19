@@ -385,7 +385,7 @@ class TeleopInputController:
                     self._pending_cam_cycle = True
                 elif key == "F1":
                     self._pending_hud_toggle = True
-                elif key == "SPACE":
+                elif key == "P":
                     self._pending_pause_toggle = True
                 elif key == "R":
                     self._pending_reset = True
@@ -562,7 +562,7 @@ def build_hud_overlay(
             "H / B",
             "F / X / G",
             "V / Mouse",
-            "F1 / Space / R / Esc",
+            "F1 / P / R / Esc",
         ]
         help_vals = [
             "Walk Forward (+0.40 m/s) / Backward (-0.35 m/s)",
@@ -575,13 +575,13 @@ def build_hud_overlay(
             "Recenter head (H)  |  Safe-guarded beak probe (hold B)",
             "Standup (F)  |  Test lateral fall push (X)  |  Pickup/Place (G)",
             "Cycle camera (V)  |  L-drag orbit, R-drag pan, scroll zoom",
-            "Toggle help (F1)  |  Pause (Space)  |  Reset (R)  |  Quit (Esc)",
+            "Toggle help (F1)  |  Pause (P)  |  Reset (R)  |  Quit (Esc)",
         ]
     else:
         help_labels = ["MOVE", "ACT"]
         help_vals = [
             "W/S Walk | A/D Turn | Q/E Strafe | Shift+W Run | C Squat | Arrows+IK Head | H Center",
-            "F Standup | X Fall | G Pickup | B Beak | V Cam | F1 Help | Space Pause | R Reset | Esc Quit",
+            "F Standup | X Fall | G Pickup | B Beak | V Cam | F1 Help | P Pause | R Reset | Esc Quit",
         ]
 
     return (("\n".join(left_labels), "\n".join(left_vals)), ("\n".join(help_labels), "\n".join(help_vals)))
@@ -617,6 +617,11 @@ def _configure_display_scene(model: mujoco.MjModel, opt: mujoco.MjvOption, scene
     opt.geomgroup[3] = 1
 
 
+def pause_hud_banner(paused: bool) -> str:
+    """Return the centered pause prompt (ASCII '--' so MuJoCo's bitmap font renders cleanly)."""
+    return "PAUSED -- Press P to Resume" if paused else ""
+
+
 def _render_scene_and_hud(
     model: mujoco.MjModel,
     data: mujoco.MjData,
@@ -627,6 +632,8 @@ def _render_scene_and_hud(
     viewport: mujoco.MjrRect,
     top_left: tuple[str, str],
     bottom_left: tuple[str, str],
+    *,
+    paused: bool = False,
 ) -> None:
     mujoco.mjv_updateScene(model, data, opt, None, cam, mujoco.mjtCatBit.mjCAT_ALL, scene)
     mujoco.mjr_render(viewport, scene, ctx)
@@ -646,6 +653,19 @@ def _render_scene_and_hud(
         bottom_left[1],
         ctx,
     )
+    banner = pause_hud_banner(paused)
+    if banner:
+        bar_h = min(viewport.height, max(80, int(viewport.height * 0.16)))
+        bar_bottom = viewport.bottom + max(0, (viewport.height - bar_h) // 2)
+        center_rect = mujoco.MjrRect(viewport.left, bar_bottom, viewport.width, bar_h)
+        mujoco.mjr_overlay(
+            mujoco.mjtFont.mjFONT_BIG,
+            mujoco.mjtGridPos.mjGRID_TOP,
+            center_rect,
+            banner,
+            "",
+            ctx,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -998,7 +1018,7 @@ def _build_glfw_keymap(glfw_mod: Any) -> dict[int, str]:
         glfw_mod.KEY_H: "H",
         glfw_mod.KEY_V: "V",
         glfw_mod.KEY_F1: "F1",
-        glfw_mod.KEY_SPACE: "SPACE",
+        glfw_mod.KEY_P: "P",
         glfw_mod.KEY_R: "R",
         glfw_mod.KEY_ESCAPE: "ESC",
         glfw_mod.KEY_UP: "UP",
@@ -1204,6 +1224,7 @@ def run_windowed_teleop(
                     vp,
                     tl,
                     bl,
+                    paused=paused,
                 )
                 glfw.swap_buffers(window)
                 frames_rendered += 1

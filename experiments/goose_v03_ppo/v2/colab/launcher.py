@@ -5,7 +5,10 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass
 from datetime import datetime, timezone
-import fcntl
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None  # type: ignore[assignment]
 import json
 import os
 from pathlib import Path
@@ -18,13 +21,24 @@ from typing import Any, Mapping, Sequence
 
 from ..common.abi import shared_artifacts_root
 
-COLAB_EXEC = Path("/home/ethan/.local/bin/colab-proxy-exec")
+COLAB_EXEC = Path(os.environ.get("COLAB_CLI_BIN") or (Path.home() / ".local/bin/colab-proxy-exec"))
 GPU_TIERS: tuple[str, ...] = ("H100", "G4", "A100", "L4", "T4")
 TPU_TIERS: tuple[str, ...] = ("V5E1", "V6E1")
 SINGLE_SHAPE_TIERS: tuple[str, ...] = ("L4", "V5E1", "V6E1")
 MAX_ACTIVE_ASSIGNMENTS = 3
 PROVISION_LOCK_PATH = Path("/tmp/colab_provision.lock")
 ASSIGN_TIMEOUT_S = 45.0
+
+
+def effective_max_active_assignments() -> int:
+    """Return runtime active-assignment ceiling, overridable via COLAB_MAX_ACTIVE_ASSIGNMENTS."""
+    raw = os.environ.get("COLAB_MAX_ACTIVE_ASSIGNMENTS")
+    if not raw:
+        return MAX_ACTIVE_ASSIGNMENTS
+    try:
+        return max(1, int(raw))
+    except ValueError:
+        return MAX_ACTIVE_ASSIGNMENTS
 
 BASE_CU_CAP = 400.0
 EXTENDED_CU_CAP = 800.0
@@ -44,7 +58,10 @@ PINNED_REMOTE_PACKAGES: tuple[str, ...] = (
     "scipy",
     "tensordict",
 )
-DEFAULT_OVERLAY_ROOT = Path("/home/ethan/.local/share/sai_lab/runtime_overlays/goose_source007_plane315_001")
+DEFAULT_OVERLAY_ROOT = Path(
+    os.environ.get("GOOSE_OVERLAY_ROOT")
+    or (Path.home() / ".local/share/sai_lab/runtime_overlays/goose_source007_plane315_001")
+)
 PROXY_ENV_KEYS = ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "all_proxy", "ALL_PROXY")
 
 
@@ -82,7 +99,12 @@ def _run_colab_cli(
     if config_path is not None:
         cmd.extend(["--config", str(config_path)])
     cmd.extend(args)
-    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+    env = None
+    if args and args[0] == "new":
+        env = dict(os.environ)
+        env.setdefault("COLAB_CLI_ASSIGN_RETRIES", "0")
+        env.setdefault("COLAB_CLI_REQUEST_TIMEOUT", "60")
+    return subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=timeout, check=False)
 
 
 def parse_usage_output(text: str) -> dict[str, Any]:
@@ -223,14 +245,16 @@ class ColabLedger:
     def append(self, event: Mapping[str, Any]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.lock_path.open("a", encoding="utf-8") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+            if fcntl is not None:
+                fcntl.flock(lock, fcntl.LOCK_EX)
             try:
                 with self.path.open("a", encoding="utf-8") as handle:
                     handle.write(json.dumps(dict(event), allow_nan=False) + "\n")
                     handle.flush()
                     os.fsync(handle.fileno())
             finally:
-                fcntl.flock(lock, fcntl.LOCK_UN)
+                if fcntl is not None:
+                    fcntl.flock(lock, fcntl.LOCK_UN)
 
 
 def stop_session(session: str, config_path: Path) -> bool:
@@ -375,13 +399,15 @@ class ColabSession:
         self._failed_tiers.clear()
 
         with PROVISION_LOCK_PATH.open("a+", encoding="utf-8") as lock_fh:
-            fcntl.flock(lock_fh, fcntl.LOCK_EX)
+            if fcntl is not None:
+                fcntl.flock(lock_fh, fcntl.LOCK_EX)
             try:
                 self.usage_before = colab_usage(self.config_path)
                 active = self.usage_before.get("active_assignments")
-                if active is not None and int(active) >= MAX_ACTIVE_ASSIGNMENTS:
+                max_active = effective_max_active_assignments()
+                if active is not None and int(active) >= max_active:
                     raise ColabProvisionError(
-                        f"Colab {MAX_ACTIVE_ASSIGNMENTS}/{MAX_ACTIVE_ASSIGNMENTS} active assignments busy; retry after a slot frees"
+                        f"Colab {max_active}/{max_active} active assignments busy; retry after a slot frees"
                     )
                 try:
                     before_endpoints = {item["endpoint"] for item in colab_sessions(self.config_path).get("parsed", [])}
@@ -429,7 +455,8 @@ class ColabSession:
                     if idx + 1 < len(self.tiers) and not os.environ.get("PYTEST_CURRENT_TEST"):
                         time.sleep(1.5)
             finally:
-                fcntl.flock(lock_fh, fcntl.LOCK_UN)
+                if fcntl is not None:
+                    fcntl.flock(lock_fh, fcntl.LOCK_UN)
 
         summary = "; ".join(f"{a.tier}: {a.detail[:160]}" for a in self.attempts)
         raise ColabProvisionError(f"Failed to provision Colab GPU across tiers {self.tiers}: {summary}")

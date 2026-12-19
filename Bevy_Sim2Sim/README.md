@@ -4,6 +4,9 @@
 
 [MicroDuck](#microduck) · [Goose](#goose) · [Unitree G1](#unitree-g1) · [成果录像来源](docs/sim2sim_results_gallery.md) · [开发交接](docs/handoff.md) · [工程规范](bevy_engineering_rules.md) · [CPU CI](https://github.com/sgyli7/Sai_Lab/actions/workflows/bevy_sim2sim_cpu.yml)
 
+> [!IMPORTANT]
+> **架构方向切换（2026-12-16）：** Sai Lab 已正式弃用遥操作 / 模仿学习 **VLA** 作为主线方向，全面切换为 **RUA（Streaming Generalist Brain，Astra 6.3 / Skydive 范式）+ V3 Perceptive PPO Cerebellum**：上层 RUA（`~5–15 Hz`）负责语义决策与局部航点/姿态指令，下层 Goose V3 感知型 PPO 小脑（`50 Hz` 策略 / `100 Hz` 隐式 PD 物理 + `17×11` 局部高程扫描 + 自动 HoST 起身）承担地形反射、动态平衡、跌倒恢复与硬件安全约束。架构决策与 ABI 规范见 [ADR_RUA_ARCHITECTURE.md](docs/goose_v03r3_ppo_v3/ADR_RUA_ARCHITECTURE.md) 和 [V3_ABI_SPEC.md](docs/goose_v03r3_ppo_v3/V3_ABI_SPEC.md)；下方 G1 历史实录与 `experiments/goose_v02_vla` 仅作为历史记录保留，不代表主线路线。
+
 | 课题 | 已记录的阶段成果 | 当前范围 |
 | --- | --- | --- |
 | MicroDuck | 三轴移动、倒地起身、轮滑；历史坐站／踢球／翻滚 | 保留Godot与Bevy各版本；九技能整体仍待正式验收 |

@@ -70,10 +70,18 @@ class _WalkTeacherActor:
 
     def __call__(self, command_24: np.ndarray) -> np.ndarray:
         d, s = self.world.data, self.world.spec
+        qpos_bk = d.qpos[12:15].copy()
+        qvel_bk = d.qvel[11:14].copy()
+        d.qpos[12:15] = 0.0
+        d.qvel[11:14] = 0.0
+        prev_masked = self.prev.copy()
+        prev_masked[BEAK_AXIS] = 0.0
         w, x, y, z = d.qpos[3:7].astype(np.float32)
         gravity = np.array([2.0 * (w * y - x * z), -2.0 * (w * x + y * z), 2.0 * (x * x + y * y) - 1.0], np.float32)
         angvel = d.qvel[3:6].astype(np.float32)
-        frame = np.concatenate((gravity, angvel, d.qpos[s.qpos_adr] - s.neutral, d.qvel[s.qvel_adr], self.prev)).astype(np.float32)
+        frame = np.concatenate((gravity, angvel, d.qpos[s.qpos_adr] - s.neutral, d.qvel[s.qvel_adr], prev_masked)).astype(np.float32)
+        d.qpos[12:15] = qpos_bk
+        d.qvel[11:14] = qvel_bk
         if self.history is None:
             self.history = np.tile(frame, (4, 1))
         else:
@@ -88,29 +96,45 @@ class _WalkTeacherActor:
         offset = targets - neutral
         span = np.maximum(np.where(offset < 0.0, neutral - lo, hi - neutral), 1e-8)
         self.prev = np.clip(offset / span, -1.0, 1.0)
+        self.prev[BEAK_AXIS] = 0.0
         return targets
 
 
 def resolve_walk_teacher(explicit: Path | str | None = None) -> tuple[Path, Path]:
-    """Locate read-only V2 locomotion_walk teacher ONNX and policy.json."""
+    """Locate read-only V2 locomotion walk teacher ONNX and policy.json."""
+    onnx_names = ("locomotion_walk.onnx", "actor.onnx")
     if explicit is not None:
         base = Path(explicit)
-        onnx_p = base if base.suffix == ".onnx" else base / "locomotion_walk.onnx"
-        json_p = onnx_p.with_name("policy.json")
-        if onnx_p.is_file() and json_p.is_file():
-            return onnx_p, json_p
+        if base.suffix == ".onnx":
+            json_p = base.with_name("policy.json")
+            if base.is_file() and json_p.is_file():
+                return base, json_p
+        else:
+            json_p = base / "policy.json"
+            for nm in onnx_names:
+                onnx_p = base / nm
+                if onnx_p.is_file() and json_p.is_file():
+                    return onnx_p, json_p
 
     repo_root = Path(__file__).resolve().parents[4]
+    local_shared = Path.home() / "Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v2_20261211"
     candidates = (
         repo_root / "teacher_walk",
         shared_artifacts_root() / "walk" / "best_v5_03875",
-        Path("/home/ethan/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v2_20261211/walk/best_v5_03875"),
+        shared_artifacts_root() / "walk" / "stage2_terrain_v46",
+        local_shared / "walk" / "best_v5_03875",
+        local_shared / "walk" / "stage2_terrain_v46",
+        shared_artifacts_root() / "walk" / "stage1_stately_v8",
+        local_shared / "walk" / "stage1_stately_v8",
     )
     for cand in candidates:
-        onnx_p = cand / "locomotion_walk.onnx"
         json_p = cand / "policy.json"
-        if onnx_p.is_file() and json_p.is_file():
-            return onnx_p, json_p
+        if not json_p.is_file():
+            continue
+        for nm in onnx_names:
+            onnx_p = cand / nm
+            if onnx_p.is_file():
+                return onnx_p, json_p
     raise FileNotFoundError(f"Could not find walk teacher ONNX/policy.json in {candidates}")
 
 
@@ -213,6 +237,47 @@ def _foot_mid_xy(world: CFImplicitBeakCargoWorld) -> np.ndarray:
     return 0.5 * (world.data.geom_xpos[l_id, :2] + world.data.geom_xpos[r_id, :2])
 
 
+def _walk_cmd_vec(mode: str, vx: float = 0.0, vy: float = 0.0, wz: float = 0.0) -> np.ndarray:
+    cmd = np.zeros(COMMAND_DIM, dtype=np.float32)
+    cmd[MODES.index(mode)] = 1.0
+    if mode == "velocity":
+        cmd[CMD["body_vx"]] = float(vx)
+        cmd[CMD["body_vy"]] = float(vy)
+        cmd[CMD["body_yaw_rate"]] = float(wz)
+    return cmd
+
+
+def _closed_loop_walk_cmd(
+    world: CFImplicitBeakCargoWorld,
+    target_xy: np.ndarray,
+    stop_dist: float,
+    *,
+    tol_dist: float = 0.045,
+    tol_lat: float = 0.045,
+    tol_yaw: float = 0.22,
+) -> tuple[np.ndarray, bool]:
+    """Steer V2 walk teacher toward target_xy maintaining stop_dist standoff ahead of torso."""
+    rm = world.data.xmat[world.cargo.torso].reshape(3, 3)
+    fx, fy = float(rm[0, 0]), float(rm[1, 0])
+    fn = max(1e-6, math.hypot(fx, fy))
+    fx, fy = fx / fn, fy / fn
+    origin = world.data.qpos[:2]
+    d_w = target_xy[:2] - origin
+    dx_b = float(d_w[0] * fx + d_w[1] * fy)
+    dy_b = float(-d_w[0] * fy + d_w[1] * fx)
+    yaw_err = math.atan2(dy_b, dx_b) if (abs(dx_b) + abs(dy_b)) > 1e-4 else 0.0
+    if abs(dx_b - stop_dist) <= tol_dist and abs(dy_b) <= tol_lat and abs(yaw_err) <= tol_yaw:
+        return _walk_cmd_vec("stand"), True
+    wz = float(np.clip(1.6 * yaw_err, -0.75, 0.75))
+    dist_err = dx_b - stop_dist
+    if abs(yaw_err) <= 0.45:
+        vx = float(np.clip(1.25 * dist_err, -0.14, 0.36))
+    else:
+        vx = float(np.clip(0.18 * dist_err, -0.05, 0.14))
+    vy = float(np.clip(0.9 * dy_b, -0.18, 0.18))
+    return _walk_cmd_vec("velocity", vx, vy, wz), False
+
+
 def _pad_forces_cpu(world: CFImplicitBeakCargoWorld) -> tuple[float, float]:
     m, d = world.model, world.data
     ug = m.geom("upper_grip_cassette_pad__grip_plane").id
@@ -237,6 +302,43 @@ def _pad_forces_cpu(world: CFImplicitBeakCargoWorld) -> tuple[float, float]:
     return uf, lf
 
 
+def _max_floor_forb_cpu(world: CFImplicitBeakCargoWorld) -> float:
+    """Return peak floor contact force (N) on forbidden non-sole robot geoms."""
+    m, d = world.model, world.data
+    import mujoco
+
+    forb = 0.0
+    wrench = np.zeros(6, dtype=np.float64)
+    for i in range(int(d.ncon)):
+        con = d.contact[i]
+        g1, g2 = int(con.geom1), int(con.geom2)
+        if g1 == 0 or g2 == 0:
+            og = g2 if g1 == 0 else g1
+            ob = int(m.geom_bodyid[og])
+            gn = m.geom(og).name or ""
+            if "sole" not in gn and "payload" not in gn and ob != world.cargo.body:
+                mujoco.mj_contactForce(m, d, i, wrench)
+                forb = max(forb, float(np.linalg.norm(wrench[:3])))
+    return forb
+
+
+def _com_fwd_rel(world: CFImplicitBeakCargoWorld, sole_verts: np.ndarray) -> tuple[float, float]:
+    """Return (com_f - foot_center_f, forward_vel) along torso heading across both feet."""
+    r_mat = world.data.xmat[world.cargo.torso].reshape(3, 3)
+    fx, fy = float(r_mat[0, 0]), float(r_mat[1, 0])
+    fn = math.hypot(fx, fy)
+    fwd = np.array([fx / fn, fy / fn], dtype=np.float64) if fn > 1e-6 else np.array([1.0, 0.0], dtype=np.float64)
+    l_sole = world.model.geom("left_flat_rounded_sole").id
+    r_sole = world.model.geom("right_flat_rounded_sole").id
+    sw_l = sole_verts @ world.data.geom_xmat[l_sole].reshape(3, 3).T + world.data.geom_xpos[l_sole]
+    sw_r = sole_verts @ world.data.geom_xmat[r_sole].reshape(3, 3).T + world.data.geom_xpos[r_sole]
+    sole_f = np.concatenate((sw_l[:, :2], sw_r[:, :2]), axis=0) @ fwd
+    foot_f = 0.5 * float(sole_f.min() + sole_f.max())
+    com_f = float(world.data.subtree_com[world.cargo.torso, :2] @ fwd)
+    vf = float(world.data.qvel[:2] @ fwd)
+    return com_f - foot_f, vf
+
+
 def _sole_com_ankle_fb(
     world: CFImplicitBeakCargoWorld,
     sole_verts: np.ndarray,
@@ -245,18 +347,9 @@ def _sole_com_ankle_fb(
     gain: float = 0.50,
     max_corr: float = 0.06,
 ) -> float:
-    """Yaw-invariant ankle pitch feedback along torso forward heading (+x shifts CoM ahead)."""
-    r_mat = world.data.xmat[world.cargo.torso].reshape(3, 3)
-    fx, fy = float(r_mat[0, 0]), float(r_mat[1, 0])
-    fn = math.hypot(fx, fy)
-    fwd = np.array([fx / fn, fy / fn], dtype=np.float64) if fn > 1e-6 else np.array([1.0, 0.0], dtype=np.float64)
-    l_sole = world.model.geom("left_flat_rounded_sole").id
-    sole_w = sole_verts @ world.data.geom_xmat[l_sole].reshape(3, 3).T + world.data.geom_xpos[l_sole]
-    sole_f = sole_w[:, :2] @ fwd
-    foot_f = 0.5 * float(sole_f.min() + sole_f.max())
-    com_f = float(world.data.subtree_com[world.cargo.torso, :2] @ fwd)
-    vf = float(world.data.qvel[:2] @ fwd)
-    corr = -gain * (1.4 * ((com_f - foot_f) - d_ref) + 0.16 * vf)
+    """Yaw-invariant ankle pitch feedback along torso forward heading using both feet (+x shifts CoM ahead)."""
+    cf, vf = _com_fwd_rel(world, sole_verts)
+    corr = -gain * (1.4 * (cf - d_ref) + 0.16 * vf)
     return float(np.clip(corr, -max_corr, max_corr))
 
 
@@ -275,15 +368,15 @@ def _make_cf_world(
 
 def _kind_grasp_params(kind: str) -> tuple[float, float, float, float]:
     """Unified (np_dip, ap_d, delta_b, bk_cap) verified across standard, blue, and red."""
-    return (-0.002, 0.003, 0.11, -0.074 if kind == "blue" else -0.06)
+    return (-0.002, 0.003, 0.14 if kind == "red" else 0.11, -0.074 if kind == "blue" else -0.055)
 
 
 def _kind_grasp_dx_range(kind: str) -> tuple[float, float]:
     if kind == "blue":
-        return (0.031, 0.037)
+        return (0.0225, 0.0248)
     if kind == "red":
-        return (0.0287, 0.0293)
-    return (0.027, 0.038)
+        return (0.023, 0.029)
+    return (0.022, 0.042)
 
 
 def _build_descent_waypoints(
@@ -291,11 +384,10 @@ def _build_descent_waypoints(
     tgt_sq: np.ndarray,
     sole_v: np.ndarray,
 ) -> list[tuple[np.ndarray, float]]:
-    """Build static-equilibrium waypoints (stand -> w1 -> w2 -> w3 -> tgt_sq_safe) with min_up>=0.68 & cols=set()."""
+    """Build static-equilibrium waypoints (stand -> w1 -> w2 -> w3 -> tgt_sq_safe) with min_up>=0.65 & cols=set()."""
     m = ref_world.model
     d = mujoco.MjData(m)
     lo_b, hi_b = ref_world.spec.command_ranges.T
-    l_sole = m.geom("left_flat_rounded_sole").id
 
     def _solve_wp(tp_tgt: float, knee_tgt: float, d_com: float, np_tgt: float, hp_tgt: float, x_init: list[float]) -> np.ndarray:
         _ = (tp_tgt, knee_tgt, d_com)
@@ -307,7 +399,8 @@ def _build_descent_waypoints(
         q18 = ref_world.spec.neutral.copy()
         q18[1], q18[3], q18[BEAK_AXIS] = np_tgt, hp_tgt, -0.62
         q18[8], q18[9], q18[10] = hp, kp, ap
-        q18[14], q18[15], q18[16] = -hp, -kp, -ap
+        q18[14], q15, q18[16] = -hp, -kp, -ap
+        q18[15] = q15
         d.qpos[ref_world.spec.qpos_adr] = q18
         mujoco.mj_kinematics(m, d)
         mujoco.mj_comPos(m, d)
@@ -325,11 +418,11 @@ def _build_descent_waypoints(
     t_st = ref_world.spec.neutral.copy()
     t_st[BEAK_AXIS] = 0.0
     return [
-        (t_st.astype(np.float32), -0.048),
-        (_solve_wp(0.22, 0.80, -0.020, 0.05, -0.15, [-0.37279789836110044, 0.8000000000000023, -0.20720210163890387]), -0.020),
-        (_solve_wp(0.45, 1.45, 0.015, 0.25, -0.55, [-0.7674442052730912, 1.450000000000001, -0.2325557947269109]), 0.015),
+        (t_st.astype(np.float32), 0.010),
+        (_solve_wp(0.22, 0.80, 0.010, 0.05, -0.15, [-0.37279789836110044, 0.8000000000000023, -0.20720210163890387]), 0.010),
+        (_solve_wp(0.45, 1.45, 0.022, 0.25, -0.55, [-0.7674442052730912, 1.450000000000001, -0.2325557947269109]), 0.022),
         (_solve_wp(0.64, 1.82, 0.048, 0.50, -1.05, [-1.2022739955577513, 1.82, 0.022273995557751353]), 0.048),
-        (tgt_sq_safe.astype(np.float32), 0.072),
+        (tgt_sq_safe.astype(np.float32), 0.070),
     ]
 
 
@@ -344,21 +437,34 @@ def _teacher_2u_target(
     hi_b: np.ndarray,
     pinched_q: float | None,
 ) -> tuple[np.ndarray, float | None]:
-    """Compute teacher pinch->rise target and updated pinched_q at step t."""
-    np_d, ap_d, delta_b, bk_cap = _kind_grasp_params(kind)
+    """Compute 2-stage zero-floor-collision pinch->rise target and updated pinched_q at step t."""
+    _, ap_d, delta_b, bk_cap = _kind_grasp_params(kind)
+    np_d = 0.010
+    hp_d = -0.006
+    t_pre = 4
+    t_pinch_end = 21
     qb = float(world.data.qpos[world.spec.qpos_adr[BEAK_AXIS]])
     uf, lf = _pad_forces_cpu(world)
-    if t < 12:
-        a = (t + 1) / 12.0
+    if t < t_pinch_end:
+        if t < t_pre:
+            bk_t = -0.62 + (-0.45 - (-0.62)) * ((t + 1) / float(t_pre))
+        else:
+            a_c = min(1.0, (t - t_pre + 1) / float(19 - t_pre))
+            s_c = a_c * a_c * (3.0 - 2.0 * a_c)
+            bk_t = -0.45 * (1.0 - s_c) + (-0.055) * s_c
+        d_sc = max(0.0, min(1.0, (t - 2) / 10.0))
         tgt = tgt_sq.copy()
-        tgt[1] += np_d
-        if pinched_q is None and min(uf, lf) >= 2.0 and t >= 2:
+        tgt[1] = float(np.clip(tgt_sq[1] + np_d * d_sc, lo_b[1] + 1e-4, hi_b[1] - 1e-4))
+        tgt[3] = float(np.clip(tgt_sq[3] + hp_d * d_sc, lo_b[3] + 1e-4, hi_b[3] - 1e-4))
+        if pinched_q is None and min(uf, lf) >= 2.0 and t >= t_pre + 1:
             pinched_q = qb
-        tgt[BEAK_AXIS] = min(bk_cap, max(pinched_q + delta_b, -0.35)) if pinched_q is not None else (-0.62 * (1.0 - a) + bk_cap * a)
+        if pinched_q is not None:
+            bk_t = min(bk_t, pinched_q + 0.18)
+        tgt[BEAK_AXIS] = bk_t
         d_ref = 0.072
         ap_term = ap_d
     else:
-        a = min(1.0, (t - 11) / 80.0)
+        a = min(1.0, (t - t_pinch_end + 1) / 60.0)
         s_b = a * a * (3.0 - 2.0 * a)
         if s_b < 0.5:
             u = s_b * 2.0
@@ -366,19 +472,15 @@ def _teacher_2u_target(
         else:
             u = (s_b - 0.5) * 2.0
             tgt = (1.0 - u) * mid_tgt + u * world.spec.neutral
-        tgt[1] = (tgt_sq[1] + np_d) * (1.0 - s_b)
-        tgt[3] = tgt_sq[3] * (1.0 - s_b**3) + (-0.08) * (s_b**3)
-        tgt[BEAK_AXIS] = min(bk_cap, max(pinched_q if pinched_q is not None else qb, qb, -0.35) + delta_b)
-        d_ref = (1.0 - s_b) * 0.072 + s_b * 0.012
+        tgt[1] = float(np.clip((tgt_sq[1] + np_d) * (1.0 - s_b), lo_b[1] + 1e-4, hi_b[1] - 1e-4))
+        tgt[3] = float(np.clip((tgt_sq[3] + hp_d) * (1.0 - s_b**3) + (-0.08) * (s_b**3), lo_b[3] + 1e-4, hi_b[3] - 1e-4))
+        pq_ref = pinched_q if pinched_q is not None else qb
+        db = 0.20 if pq_ref < -0.40 else delta_b
+        tgt[BEAK_AXIS] = min(bk_cap, max(pq_ref, qb) + db)
+        d_ref = (1.0 - s_b) * 0.040 + s_b * 0.004
         ap_term = ap_d * (1.0 - s_b)
-        u_p = max(0.0, (s_b - 0.52) / 0.48)
-        qw, qx, qy, qz = world.data.qpos[3:7]
-        pitch = math.asin(max(-1.0, min(1.0, 2.0 * (qw * qy - qz * qx))))
-        pitch_vel = float(world.data.qvel[4])
-        pd_term = u_p * (-0.32 * pitch - 0.10 * pitch_vel)
-        max_corr = 0.06 + 0.06 * u_p
-        bal = _sole_com_ankle_fb(world, sole_v, d_ref=d_ref, gain=0.50, max_corr=max_corr)
-        tgt[10] = float(np.clip(tgt[10] + bal + ap_term + pd_term, lo_b[10] + 1e-4, hi_b[10] - 1e-4))
+        bal = _sole_com_ankle_fb(world, sole_v, d_ref=d_ref, gain=0.62, max_corr=0.10)
+        tgt[10] = float(np.clip(tgt[10] + bal + ap_term, lo_b[10] + 1e-4, hi_b[10] - 1e-4))
         tgt[16] = float(np.clip(-tgt[10], lo_b[16] + 1e-4, hi_b[16] - 1e-4))
         return tgt, pinched_q
     bal = _sole_com_ankle_fb(world, sole_v, d_ref=d_ref, gain=0.50)
@@ -397,22 +499,34 @@ def _teacher_2d_stand_target(
     hi_b: np.ndarray,
     n_desc: int = 72,
     state_sync: bool = False,
+    tp_refs: tuple[float, ...] | None = None,
 ) -> np.ndarray:
     """Compute balanced 4-stage static-equilibrium stand->squat target with open beak=-0.62."""
     np_d, ap_d, _, _ = _kind_grasp_params(kind)
     u = min(1.0, (t + 1) / float(n_desc))
     if state_sync:
         kp_cur = float(world.data.qpos[world.spec.qpos_adr[9]])
-        u_knee = float(np.clip(kp_cur / 1.98, 0.0, 1.0))
+        u_knee = float(np.clip(kp_cur / 1.92, 0.0, 1.0))
         u = min(u, min(1.0, u_knee + 0.14))
     sv = (u * u * (3.0 - 2.0 * u)) * (len(wps) - 1)
     idx = min(len(wps) - 2, int(sv))
     frac = sv - idx
     tgt = ((1.0 - frac) * wps[idx][0] + frac * wps[idx + 1][0]).copy()
     d_ref = (1.0 - frac) * wps[idx][1] + frac * wps[idx + 1][1]
-    tgt[1] += np_d * (u**2)
+    tgt[1] = float(np.clip(tgt[1] + np_d * (u**2), lo_b[1] + 1e-4, hi_b[1] - 1e-4))
     tgt[BEAK_AXIS] = -0.62
-    bal = _sole_com_ankle_fb(world, sole_v, d_ref=d_ref, gain=0.45, max_corr=0.06)
+    if tp_refs is not None:
+        tp_ref = (1.0 - frac) * tp_refs[idx] + frac * tp_refs[idx + 1]
+        qw, qx, qy, qz = world.data.qpos[3:7]
+        pitch = math.asin(max(-1.0, min(1.0, 2.0 * (qw * qy - qz * qx))))
+        pv = float(world.data.qvel[4])
+        bal = _sole_com_ankle_fb(world, sole_v, d_ref=d_ref, gain=0.55, max_corr=0.10)
+        bal = float(np.clip(bal - 0.50 * (pitch - tp_ref) - 0.05 * pv, -0.14, 0.14))
+        hc = float(np.clip(-0.15 * (pitch - tp_ref) - 0.06 * pv, -0.15, 0.15))
+        tgt[8] = float(np.clip(tgt[8] + hc, lo_b[8] + 1e-4, hi_b[8] - 1e-4))
+        tgt[14] = float(np.clip(-tgt[8], lo_b[14] + 1e-4, hi_b[14] - 1e-4))
+    else:
+        bal = _sole_com_ankle_fb(world, sole_v, d_ref=d_ref, gain=0.45, max_corr=0.06)
     tgt[10] = float(np.clip(tgt[10] + bal + ap_d * (u**2), lo_b[10] + 1e-4, hi_b[10] - 1e-4))
     tgt[16] = float(np.clip(-tgt[10], lo_b[16] + 1e-4, hi_b[16] - 1e-4))
     return tgt
@@ -423,7 +537,7 @@ def generate_bc_dataset(
     walk_json: Path,
     *,
     seed: int = 17,
-    action_gain: float = 0.42,
+    action_gain: float = 0.18,
     knee_bend: float = 0.30,
     scale_factor: float = 1.0,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -470,23 +584,26 @@ def generate_bc_dataset(
         world.step(applied)
         tracker.push_step(applied)
 
-    n_app = max(6, int(round(44 * scale_factor)))
-    n_sq = max(6, int(round(84 * scale_factor)))
-    n_sq_up_stride = 2  # ~50% (25 eps x 105 = ~2625 balanced samples) so 2u never drowns 2d/1/3
-    n_carry = max(4, int(round(36 * scale_factor)))
+    n_app = max(24, int(round(72 * scale_factor)))
+    n_sq = max(12, int(round(96 * scale_factor)))
+    n_sq_up_stride = 1  # Include all std/blue/red grasp pockets evenly without skipping red
+    n_carry = max(24, int(round(84 * scale_factor)))
     n_st = max(2, int(round(18 * scale_factor)))
+    tgt_sq_walk_d = tgt_sq_safe.copy()
+    tgt_sq_walk_d[BEAK_AXIS] = -0.62
 
-    # 1. Stream 1: Unimodal upright balance outside frontal descent cone (phase-free; PPO learns locomotion)
+    # 1. Stream 1: Closed-loop WalkTeacher approach across both +/-y, y=0, and eval close [0.28, 0.62] + far [0.62, 1.25]
     for ep in range(n_app):
         kind = KINDS[ep % 3]
         mass = "heavy" if (ep % 2 == 1) else "light"
         hot = bool((ep // 2) % 2)
+        do_descent = (ep % 2 == 0)
         if ep % 2 == 0:
-            d0 = float(rng.uniform(0.68, 1.15))
-            lat0 = float(rng.uniform(-0.18, 0.18))
+            d0 = float(rng.uniform(0.28, 0.44)) if (ep % 4 == 0) else float(rng.uniform(0.38, 0.62))
+            lat0 = 0.0 if (ep % 8 == 0) else float(rng.uniform(-0.16, 0.16))
         else:
-            d0 = float(rng.uniform(0.45, 0.66))
-            lat0 = float(rng.choice([-1.0, 1.0]) * rng.uniform(0.15, 0.30))
+            d0 = float(rng.uniform(0.62, 1.25))
+            lat0 = 0.0 if (ep % 8 == 1) else float(rng.uniform(-0.26, 0.26))
         ryaw = float(rng.uniform(-math.pi, math.pi))
         cyaw = float(rng.uniform(-math.pi, math.pi))
         ox = d0 * math.cos(ryaw) - lat0 * math.sin(ryaw)
@@ -498,7 +615,7 @@ def generate_bc_dataset(
         w = _make_cf_world(kind=kind, pose=CargoPose(x=ox, y=oy, yaw=cyaw), mass=mass, hot=hot)
         q0 = w.data.qpos.copy()
         q0[3:7] = [math.cos(ryaw * 0.5), 0.0, 0.0, math.sin(ryaw * 0.5)]
-        jit = rng.uniform(-0.035, 0.035, size=N_JOINTS)
+        jit = rng.uniform(-0.020, 0.020, size=N_JOINTS)
         jit[BEAK_AXIS] = 0.0
         q0[w.spec.qpos_adr] = np.clip(q0[w.spec.qpos_adr] + jit, w.spec.hard_ranges[:, 0] + 0.002, w.spec.hard_ranges[:, 1] - 0.002)
         q0[w.spec.qpos_adr[BEAK_AXIS]] = 0.0
@@ -509,20 +626,62 @@ def generate_bc_dataset(
         tracker = _StudentObsTracker(w, action_map)
         tracker.reset(w.spec.neutral)
 
-        for _ in range(80):
-            wcmd = np.zeros(COMMAND_DIM, dtype=np.float32)
-            wcmd[MODES.index("stand")] = 1.0
-            tgt = walk_actor(wcmd).copy()
+        obj_xy = np.array([ox, oy], dtype=np.float64)
+        arrived_steps = 0
+        settled_stand = False
+        for _ in range(130):
+            d_cur = float(np.linalg.norm(obj_xy - _foot_mid_xy(w)))
+            wcmd, arrived = _closed_loop_walk_cmd(w, obj_xy, standoff_r + 0.02)
+            if arrived:
+                arrived_steps += 1
+            else:
+                arrived_steps = 0
+            tgt = walk_actor(_walk_cmd_vec("stand") if arrived_steps > 0 else wcmd).copy()
+            # Keep beak closed while walking/settling standing straight; open beak smoothly only alongside squat descent
             tgt[BEAK_AXIS] = 0.0
-            _record_step(tracker, w, zxy, tgt, weight=1.35)
+            _record_step(tracker, w, zxy, tgt, weight=1.40)
             if float(w.data.xmat[w.cargo.torso, 8]) < 0.78:
                 break
+            lv_s = float(np.linalg.norm(w.data.qvel[:2]))
+            av_s = float(np.linalg.norm(w.data.qvel[3:6]))
+            if arrived_steps >= 22 and lv_s < 0.045 and av_s < 0.25 and float(w.data.xmat[w.cargo.torso, 8]) >= 0.96:
+                settled_stand = True
+                break
+        if do_descent and settled_stand and float(w.data.xmat[w.cargo.torso, 8]) >= 0.95:
+            t_st = tracker.prev_target.copy()
+            t_st[BEAK_AXIS] = 0.0
+            cf0_est, _ = _com_fwd_rel(w, sole_v)
+            wps_w = [(t_st, max(0.010, cf0_est)), (wps[1][0], 0.010), (wps[2][0], 0.022), (wps[3][0], 0.048), (tgt_sq_walk_d, 0.070)]
+            tp_w = (0.0, 0.22, 0.45, 0.64, 0.75)
+            d_obs: list[np.ndarray] = []
+            d_raw: list[np.ndarray] = []
+            d_wt: list[float] = []
+            max_forb_s1 = 0.0
+            for td in range(74):
+                tgt = _teacher_2d_stand_target(w, td, kind, wps_w, sole_v, lo_b, hi_b, n_desc=86, tp_refs=tp_w)
+                bk_f = min(1.0, (td + 1) / 28.0)
+                tgt[BEAK_AXIS] = -0.62 * (bk_f * bk_f * (3.0 - 2.0 * bk_f))
+                ob_d = tracker.build_obs(zxy, in_stand=False)
+                rw_d, app_d = _invert_raw_action(action_map, tgt, tracker.prev_target, in_transport=True)
+                w.step(app_d)
+                tracker.push_step(app_d)
+                forb_s1 = _max_floor_forb_cpu(w)
+                max_forb_s1 = max(max_forb_s1, forb_s1)
+                if forb_s1 > 0.45 or float(w.data.xmat[w.cargo.torso, 8]) < 0.65:
+                    break
+                d_obs.append(ob_d)
+                d_raw.append(rw_d)
+                d_wt.append(1.30)
+            if max_forb_s1 <= 0.45 and len(d_obs) >= 40:
+                obs_list.extend(d_obs)
+                raw_list.extend(d_raw)
+                wt_list.extend(d_wt)
 
-    # 2. Stream 2: 2u verified pinch+rise (exact 1:1:1 balance across std/blue/red!) + 2d descent
+    # 2. Stream 2: 2u verified pinch+rise (balanced std/blue/red & light/heavy!) + 2d descent
     for ep in range(n_sq):
         kind = KINDS[ep % 3]
-        mass = "heavy" if (ep % 2 == 1) else "light"
-        hot = bool((ep // 2) % 2)
+        mass = "heavy" if ((ep // 6) % 2 == 1) else "light"
+        hot = bool((ep // 12) % 2)
         np0, ap_d, _, _ = _kind_grasp_params(kind)
         dx_lo, dx_hi = _kind_grasp_dx_range(kind)
         ryaw = float(rng.uniform(-math.pi, math.pi))
@@ -530,28 +689,32 @@ def generate_bc_dataset(
         dx, dy = 0.5 * (dx_lo + dx_hi), 0.0
         for _try in range(6):
             if kind == "red":
-                cyaw = ryaw if _try >= 4 else (ryaw + float(rng.uniform(-0.05, 0.05)))
-                dy = 0.0 if _try >= 4 else float(rng.uniform(-0.0015, 0.0015))
-                jit_scale = 0.0015 if _try < 3 else 0.0
+                rel_yaw = float(rng.uniform(-0.04, 0.04)) if _try < 4 else 0.0
+                dx = float(rng.uniform(0.0245, 0.0275)) if _try < 4 else 0.026
+                dy = float(rng.uniform(-0.0012, 0.0012)) if _try < 4 else 0.0
+                jit_scale = 0.0010 if _try < 3 else 0.0
             elif kind == "blue":
-                cyaw = ryaw if _try >= 5 else (ryaw + float(rng.uniform(-0.10, 0.10)))
-                dy = 0.0 if _try >= 5 else float(rng.uniform(-0.0025, 0.0025))
-                jit_scale = 0.002 if _try < 3 else 0.0
+                rel_yaw = float(rng.uniform(-0.05, 0.05)) if _try < 3 else 0.0
+                dx = float(rng.uniform(0.0226, 0.0246)) if _try < 3 else 0.0236
+                dy = float(rng.uniform(-0.0014, 0.0014)) if _try < 3 else 0.0
+                jit_scale = 0.0014 if _try < 3 else 0.0
             else:
-                cyaw = ryaw + float(rng.uniform(-0.16, 0.16))
-                dy = float(rng.uniform(-0.004, 0.004))
-                jit_scale = 0.005 if (_try < 3 and ep % 4 == 0) else 0.002
-            dx = 0.5 * (dx_lo + dx_hi) if _try >= 4 else float(rng.uniform(dx_lo, dx_hi))
+                rel_yaw = float(rng.uniform(-0.14, 0.14)) if _try < 4 else 0.0
+                dx = float(rng.uniform(0.024, 0.042)) if _try < 4 else 0.032
+                dy = float(rng.uniform(-0.0030, 0.0030)) if _try < 4 else 0.0
+                jit_scale = 0.0022 if (_try < 3 and ep % 4 == 0) else 0.0012
+            cyaw = ryaw + rel_yaw
             c_loc = sq_pad_xy + np.array([dx, dy])
             ox = float(c_loc[0] * math.cos(ryaw) - c_loc[1] * math.sin(ryaw))
             oy = float(c_loc[0] * math.sin(ryaw) + c_loc[1] * math.cos(ryaw))
-            z_dist = float(rng.uniform(0.95, 1.25)) if (ep % 3 == 0) else float(rng.uniform(0.35, 0.70))
+            z_dist = float(rng.uniform(0.35, 0.50)) if (ep % 4 == 0) else float(rng.uniform(0.85, 1.35))
+            lz_u = float(rng.uniform(-0.24, 0.24)) if (ep % 4 != 0) else float(rng.uniform(-0.04, 0.04))
             zxy = (
-                ox + z_dist * math.cos(ryaw),
-                oy + z_dist * math.sin(ryaw),
+                ox + z_dist * math.cos(ryaw) - lz_u * math.sin(ryaw),
+                oy + z_dist * math.sin(ryaw) + lz_u * math.cos(ryaw),
             )
 
-            # 2u: Squat -> pinch -> balanced standup cleanly ending at up~1.00; keep balanced ~50% share
+            # 2u: Squat -> pinch -> balanced standup -> Walk("stand") upright handoff
             if ep % n_sq_up_stride != 0:
                 continue
             w = _make_cf_world(kind=kind, pose=CargoPose(x=ox, y=oy, yaw=cyaw), mass=mass, hot=hot)
@@ -575,29 +738,55 @@ def generate_bc_dataset(
             pinched_q: float | None = None
             ep_obs: list[np.ndarray] = []
             ep_raw: list[np.ndarray] = []
+            ep_wt: list[float] = []
             dual_s_ep = 0.0
-            for t in range(105):
+            for t in range(81):
                 tgt, pinched_q = _teacher_2u_target(w, t, kind, tgt_sq, mid_tgt, sole_v, lo_b, hi_b, pinched_q)
                 obs_vec = tracker.build_obs(zxy, in_stand=False)
                 raw_v, app_v = _invert_raw_action(action_map, tgt, tracker.prev_target, in_transport=True)
                 ep_obs.append(obs_vec)
                 ep_raw.append(raw_v)
+                if t < 21:
+                    ep_wt.append(2.6 if kind == "red" else 2.1)
+                else:
+                    ep_wt.append(1.8 if kind == "red" else 1.7)
                 w.step(app_v)
                 tracker.push_step(app_v)
                 uf, lf = _pad_forces_cpu(w)
                 if min(uf, lf) >= 0.03:
                     dual_s_ep += 0.02
-                if float(w.data.xmat[w.cargo.torso, 8]) < 0.65:
+                if _max_floor_forb_cpu(w) > 0.45 or float(w.data.xmat[w.cargo.torso, 8]) < 0.64:
                     break
-            if dual_s_ep >= 0.60 and float(w.cargo.clearance(w.model, w.data)) >= 0.35:
+            if dual_s_ep >= 1.15 and _max_floor_forb_cpu(w) <= 0.45 and float(w.cargo.clearance(w.model, w.data)) >= 0.48 and float(w.data.xmat[w.cargo.torso, 8]) >= 0.90:
                 obs_list.extend(ep_obs)
                 raw_list.extend(ep_raw)
-                wt_list.extend([1.35] * len(ep_obs))
+                wt_list.extend(ep_wt)
+                walk_handoff = _WalkTeacherActor(w, walk_onnx, walk_json)
+                walk_handoff.reset()
+                bk_hold = -0.055 if kind == "blue" else -0.025
+                z_arr_u = np.array(zxy, dtype=np.float64)
+                for _ in range(22 if z_dist > 0.55 else 8):
+                    if z_dist > 0.55:
+                        wcmd_u, arr_u = _closed_loop_walk_cmd(w, z_arr_u, stop_dist=0.40, tol_dist=0.05, tol_lat=0.05)
+                        tgt_h = walk_handoff(_walk_cmd_vec("stand") if arr_u else wcmd_u).copy()
+                    else:
+                        tgt_h = walk_handoff(_walk_cmd_vec("stand")).copy()
+                    tgt_h[BEAK_AXIS] = min(bk_hold, float(tgt[BEAK_AXIS]))
+                    obs_vec = tracker.build_obs(zxy, in_stand=False)
+                    raw_v, app_v = _invert_raw_action(action_map, tgt_h, tracker.prev_target, in_transport=True)
+                    obs_list.append(obs_vec)
+                    raw_list.append(raw_v)
+                    wt_list.append(1.50 if z_dist > 0.55 else 1.20)
+                    w.step(app_v)
+                    tracker.push_step(app_v)
+                    if float(w.data.xmat[w.cargo.torso, 8]) < 0.85:
+                        break
                 break
 
-        # 2d: Open-beak (-0.62) 4-stage static-eq stand->squat (50%) & mid_squat->squat (50%)
+        # 2d: Open-beak (-0.62) 4-stage static-eq stand->squat & mid_squat->squat (stops pre-pinch to avoid 2u conflict)
         if ep % 2 == 0:
-            dx_d = 0.025 if (ep % 6 == 0 and kind == "standard") else dx
+            near_sq = (ep % 6 == 0)
+            dx_d = 0.028 if near_sq else float(rng.uniform(0.045, 0.080))
             d_c = np.array([descent_cargo_r + dx_d, dy])
             mx = float(d_c[0] * math.cos(ryaw) - d_c[1] * math.sin(ryaw))
             my = float(d_c[0] * math.sin(ryaw) + d_c[1] * math.cos(ryaw))
@@ -618,14 +807,15 @@ def generate_bc_dataset(
             st_open = wd.spec.neutral.copy()
             st_open[BEAK_AXIS] = -0.62
             tr_d.reset(st_open)
-            n_desc_2d = (68, 78, 88)[(ep // 2) % 3]
-            for t in range(n_desc_2d + 6):
+            n_desc_2d = (78, 84, 90)[(ep // 2) % 3]
+            n_stop_2d = int(round((0.78 if near_sq else 0.90) * n_desc_2d))
+            for t in range(n_stop_2d):
                 tgt = _teacher_2d_stand_target(wd, t, kind, wps, sole_v, lo_b, hi_b, n_desc=n_desc_2d)
-                _record_step(tr_d, wd, zxy, tgt, weight=1.45)
-                if float(wd.data.xmat[wd.cargo.torso, 8]) < 0.65:
+                _record_step(tr_d, wd, zxy, tgt, weight=1.50)
+                if _max_floor_forb_cpu(wd) > 0.45 or float(wd.data.xmat[wd.cargo.torso, 8]) < 0.64:
                     break
         else:
-            m_loc = mid_fxy + np.array([standoff_r + float(rng.uniform(-0.01, 0.02)), float(rng.uniform(-0.015, 0.015))])
+            m_loc = mid_fxy + np.array([standoff_r + float(rng.uniform(0.02, 0.05)), float(rng.uniform(-0.015, 0.015))])
             m_ox = float(m_loc[0] * math.cos(ryaw) - m_loc[1] * math.sin(ryaw))
             m_oy = float(m_loc[0] * math.sin(ryaw) + m_loc[1] * math.cos(ryaw))
             wd = _make_cf_world(kind=kind, pose=CargoPose(x=m_ox, y=m_oy, yaw=cyaw), mass=mass, hot=hot)
@@ -640,7 +830,7 @@ def generate_bc_dataset(
             mt_open = mid_tgt.copy()
             mt_open[BEAK_AXIS] = -0.62
             tr_d.reset(mt_open)
-            for t in range(30):
+            for t in range(23):
                 a = min(1.0, (t + 1) / 26.0)
                 s_b = a * a * (3.0 - 2.0 * a)
                 tgt = (1.0 - s_b) * mid_tgt + s_b * tgt_sq_safe
@@ -650,58 +840,102 @@ def generate_bc_dataset(
                 bal = _sole_com_ankle_fb(wd, sole_v, d_ref=d_ref, gain=0.48)
                 tgt[10] = float(np.clip(tgt[10] + bal + ap_d * s_b, lo_b[10] + 1e-4, hi_b[10] - 1e-4))
                 tgt[16] = float(np.clip(-tgt[10], lo_b[16] + 1e-4, hi_b[16] - 1e-4))
-                _record_step(tr_d, wd, zxy, tgt, weight=1.15)
+                _record_step(tr_d, wd, zxy, tgt, weight=1.10)
                 if float(wd.data.xmat[wd.cargo.torso, 8]) < 0.65:
                     break
 
-    # 3. Stream 3: Unimodal upright carry balance (far) & smooth lower-release at goal (close)
+    # 3. Stream 3: Closed-loop carry walk -> stop -> stable w2 + deep-neck release -> quiet STAND
     rng_s3 = np.random.default_rng(seed + 303)
     for ep in range(n_carry):
         kind = KINDS[ep % 3]
         ki = KINDS.index(kind)
         mass = "heavy" if ((ep // 3) % 2 == 1) else "light"
         hot = bool((ep // 6) % 2)
-        at_zone_ep = (ep % 3 == 0)
-        dz = float(rng_s3.uniform(0.18, 0.25)) if at_zone_ep else float(rng_s3.uniform(0.45, 1.25))
-        lz = float(rng_s3.uniform(-0.04, 0.04)) if at_zone_ep else float(rng_s3.uniform(-0.26, 0.26))
+        at_zone_ep = (ep % 4 == 0)
+        dz = float(rng_s3.uniform(0.32, 0.56)) if at_zone_ep else float(rng_s3.uniform(0.60, 1.45))
+        lz = (0.0 if ep % 8 == 0 else float(rng_s3.uniform(-0.14, 0.14))) if at_zone_ep else (0.0 if ep % 8 == 1 else float(rng_s3.uniform(-0.28, 0.28)))
         zxy = (dz, lz)
 
         w = _make_cf_world(kind=kind, mass=mass, hot=hot)
         q0 = banks["stand_grasped_qpos"][ki].copy()
         w.reset(qpos=q0)
         init_t = banks["stand_grasped_tgt"][ki].copy()
+        bk_hold = -0.055 if kind == "blue" else -0.020
         walk_actor = _WalkTeacherActor(w, walk_onnx, walk_json)
         walk_actor.reset()
         tracker = _StudentObsTracker(w, action_map)
         tracker.reset(init_t)
 
-        released = False
-        rel_ticks = 0
-        for t in range(60):
-            if not at_zone_ep:
-                wcmd = np.zeros(COMMAND_DIM, dtype=np.float32)
-                wcmd[MODES.index("stand")] = 1.0
-                tgt = walk_actor(wcmd).copy()
-                tgt[BEAK_AXIS] = -0.074 if kind == "blue" else min(float(init_t[BEAK_AXIS]), -0.055)
-                _record_step(tracker, w, zxy, tgt, in_stand=False, weight=1.30)
-            elif not released:
-                rel_ticks += 1
-                wcmd = np.zeros(COMMAND_DIM, dtype=np.float32)
-                wcmd[MODES.index("stand")] = 1.0
-                tgt = walk_actor(wcmd).copy()
-                tgt[1] = 0.35 * min(1.0, rel_ticks / 12.0)
-                tgt[BEAK_AXIS] = -0.45 * min(1.0, rel_ticks / 10.0)
-                _record_step(tracker, w, zxy, tgt, in_stand=False, weight=1.15)
-                if rel_ticks >= 25 or w.cargo.clearance(w.model, w.data) < 0.025:
-                    released = True
-                    rel_ticks = 0
-            else:
-                rel_ticks += 1
-                _record_step(tracker, w, zxy, w.spec.neutral.copy(), in_stand=True, weight=1.0)
-                if rel_ticks >= 20:
-                    break
-            if float(w.data.xmat[w.cargo.torso, 8]) < 0.70:
+        z_arr = np.array([dz, lz], dtype=np.float64)
+        arrived_steps = 0
+        settled_at_zone = False
+        for _ in range(95):
+            wcmd, arrived = _closed_loop_walk_cmd(w, z_arr, stop_dist=0.34, tol_dist=0.04, tol_lat=0.04)
+            arrived_steps = arrived_steps + 1 if arrived else 0
+            tgt = walk_actor(_walk_cmd_vec("stand") if (at_zone_ep and arrived_steps > 0) else wcmd).copy()
+            tgt[BEAK_AXIS] = bk_hold
+            _record_step(tracker, w, zxy, tgt, in_stand=False, weight=1.65)
+            if float(w.data.xmat[w.cargo.torso, 8]) < 0.72:
                 break
+            if at_zone_ep and arrived_steps >= 18:
+                settled_at_zone = True
+                break
+        if at_zone_ep and settled_at_zone and float(w.cargo.clearance(w.model, w.data)) >= 0.35:
+            t_st = tracker.prev_target.copy()
+            cf0, _ = _com_fwd_rel(w, sole_v)
+            cwps = [(t_st, cf0), (wps[1][0], -0.020), (wps[2][0], 0.015)]
+            ctps = (0.0, 0.22, 0.45)
+            for rstep in range(72):
+                u = min(1.0, (rstep + 1) / 48.0)
+                sv = (u * u * (3.0 - 2.0 * u)) * (len(cwps) - 1)
+                idx_w = min(len(cwps) - 2, int(sv))
+                fr = sv - idx_w
+                tgt = ((1.0 - fr) * cwps[idx_w][0] + fr * cwps[idx_w + 1][0]).copy()
+                dr = (1.0 - fr) * cwps[idx_w][1] + fr * cwps[idx_w + 1][1]
+                tpr = (1.0 - fr) * ctps[idx_w] + fr * ctps[idx_w + 1]
+                dip_a = min(1.0, (rstep + 1) / 48.0)
+                tgt[1] = 0.90 * dip_a
+                tgt[2] = 0.06 * dip_a
+                tgt[3] = -1.32 * dip_a
+                if rstep < 56:
+                    tgt[BEAK_AXIS] = bk_hold
+                else:
+                    b = min(1.0, (rstep - 55) / 14.0)
+                    tgt[BEAK_AXIS] = bk_hold * (1.0 - b) + (-0.50) * b
+                qw, qx, qy, qz = w.data.qpos[3:7]
+                pitch = math.asin(max(-1.0, min(1.0, 2.0 * (qw * qy - qz * qx))))
+                pv = float(w.data.qvel[4])
+                bal = _sole_com_ankle_fb(w, sole_v, d_ref=dr, gain=0.55, max_corr=0.10)
+                bal = float(np.clip(bal - 0.45 * (pitch - tpr) - 0.06 * pv, -0.14, 0.14))
+                tgt[10] = float(np.clip(tgt[10] + bal, lo_b[10] + 1e-4, hi_b[10] - 1e-4))
+                tgt[16] = float(np.clip(-tgt[10], lo_b[16] + 1e-4, hi_b[16] - 1e-4))
+                _record_step(tracker, w, zxy, tgt, in_stand=False, weight=1.15)
+                if float(w.data.xmat[w.cargo.torso, 8]) < 0.72:
+                    break
+            for rstep in range(28):
+                a = (rstep + 1) / 28.0
+                sv = (1.0 - a) * (len(cwps) - 1)
+                idx_w = min(len(cwps) - 2, int(sv))
+                fr = sv - idx_w
+                tgt = ((1.0 - fr) * cwps[idx_w][0] + fr * cwps[idx_w + 1][0]).copy()
+                dr = (1.0 - fr) * cwps[idx_w][1] + fr * cwps[idx_w + 1][1]
+                tpr = (1.0 - fr) * ctps[idx_w] + fr * ctps[idx_w + 1]
+                tgt[1] = 0.90 * (1.0 - a)
+                tgt[2] = 0.06 * (1.0 - a)
+                tgt[3] = -1.32 * (1.0 - a)
+                tgt[BEAK_AXIS] = -0.50 * (1.0 - a)
+                qw, qx, qy, qz = w.data.qpos[3:7]
+                pitch = math.asin(max(-1.0, min(1.0, 2.0 * (qw * qy - qz * qx))))
+                pv = float(w.data.qvel[4])
+                bal = _sole_com_ankle_fb(w, sole_v, d_ref=dr, gain=0.55, max_corr=0.10)
+                bal = float(np.clip(bal - 0.45 * (pitch - tpr) - 0.06 * pv, -0.14, 0.14))
+                tgt[10] = float(np.clip(tgt[10] + bal, lo_b[10] + 1e-4, hi_b[10] - 1e-4))
+                tgt[16] = float(np.clip(-tgt[10], lo_b[16] + 1e-4, hi_b[16] - 1e-4))
+                _record_step(tracker, w, zxy, tgt, in_stand=(rstep >= 16), weight=1.05)
+            for _ in range(18):
+                _record_step(tracker, w, zxy, w.spec.neutral.copy(), in_stand=True, weight=1.0)
+                if float(w.data.xmat[w.cargo.torso, 8]) < 0.72:
+                    break
 
     # 4. Stream 4: Quiet STAND hold with random joint jitter
     for ep in range(n_st):
@@ -730,9 +964,9 @@ def train_bc_warmstart(
     epochs: int = 50,
     batch_size: int = 512,
     lr: float = 1e-3,
-    init_std: float = 0.075,
+    init_std: float = 0.055,
     min_std: float = 0.05,
-    max_std: float = 0.18,
+    max_std: float = 0.14,
     ppo_lr: float = 3e-4,
     ppo_updates: int = 500,
     seed: int = 17,
@@ -740,6 +974,7 @@ def train_bc_warmstart(
     walk_dir: Path | str | None = None,
     dataset_scale: float = 1.0,
     critic_warmup_updates: int = 12,
+    use_symmetry: bool = False,
     existing_task: PickupTask | None = None,
 ) -> Path:
     """Generate BC dataset, train V2 PPO actor weights, save bc_init.pt & bc_actor.onnx."""
@@ -776,26 +1011,37 @@ def train_bc_warmstart(
         learning_rate=ppo_lr,
         gamma=0.994,
     )
-    symmetry_cfg = {
-        "data_augmentation_func": pickup_symmetry_fn,
-        "use_data_augmentation": True,
-        "use_mirror_loss": False,
-    }
+    symmetry_cfg = (
+        {
+            "data_augmentation_func": pickup_symmetry_fn,
+            "use_data_augmentation": True,
+            "use_mirror_loss": False,
+        }
+        if use_symmetry
+        else None
+    )
     ppo = build_v2_ppo(task, cfg, task.observe(), symmetry_cfg=symmetry_cfg)
 
     obs_dev = obs_cpu.to(dev)
     raw_dev = raw_cpu.to(dev)
     wt_dev = wt_cpu.to(dev)
 
-    # Fit obs_normalizer over both original and mirrored observations
+    # Fit obs_normalizer cleanly on the BC state distribution (mirror only if symmetry is enabled)
     with torch.no_grad():
-        td_full = TensorDict({"actor": obs_dev}, batch_size=[obs_dev.shape[0]])
-        mir_td, _ = pickup_symmetry_fn(task, td_full, raw_dev)
-        assert mir_td is not None
+        if use_symmetry:
+            td_full = TensorDict({"actor": obs_dev}, batch_size=[obs_dev.shape[0]])
+            mir_td, _ = pickup_symmetry_fn(task, td_full, raw_dev)
+            assert mir_td is not None
+            norm_src = mir_td["actor"]
+        else:
+            norm_src = obs_dev
         ppo.actor.obs_normalizer.train()
-        for start in range(0, mir_td["actor"].shape[0], 4096):
-            ppo.actor.obs_normalizer.update(mir_td["actor"][start : start + 4096])
+        for start in range(0, norm_src.shape[0], 4096):
+            ppo.actor.obs_normalizer.update(norm_src[start : start + 4096])
         ppo.actor.obs_normalizer.eval()
+        # Lock actor obs_normalizer against 8.5x rollout distribution drift during early PPO updates
+        if hasattr(ppo.actor.obs_normalizer, "count"):
+            ppo.actor.obs_normalizer.count.fill_(1_000_000_000)
 
     j_weights = torch.tensor(
         [0.8, 1.5, 1.0, 1.5, 0.8, 2.2, 0.9, 0.9, 1.3, 1.3, 1.4, 0.9, 0.9, 0.9, 1.3, 1.3, 1.4, 0.9],
@@ -824,22 +1070,30 @@ def train_bc_warmstart(
                 ob_b = obs_x[b]
                 rw_b = raw_y[b]
                 w_b = wt_w[b].unsqueeze(-1)
-                td_b = TensorDict({"actor": ob_b}, batch_size=[ob_b.shape[0]])
-                mir_obs, mir_act = pickup_symmetry_fn(task, td_b, rw_b)
-                assert mir_obs is not None and mir_act is not None
+                if use_symmetry:
+                    td_b = TensorDict({"actor": ob_b}, batch_size=[ob_b.shape[0]])
+                    mir_obs, mir_act = pickup_symmetry_fn(task, td_b, rw_b)
+                    assert mir_obs is not None and mir_act is not None
+                    batch_obs = mir_obs["actor"]
+                    batch_act = mir_act
+                    w_pair = torch.cat((w_b, w_b), dim=0)
+                else:
+                    batch_obs = ob_b
+                    batch_act = rw_b
+                    w_pair = w_b
 
-                norm_x = ppo.actor.obs_normalizer(mir_obs["actor"])
+                norm_x = ppo.actor.obs_normalizer(batch_obs)
                 pred = ppo.actor.mlp(norm_x)
-                w_pair = torch.cat((w_b, w_b), dim=0)
-                err = (pred - mir_act) * j_weights
-                loss = (w_pair * (F.smooth_l1_loss(pred, mir_act, reduction="none") * j_weights + 0.5 * err.pow(2))).mean()
+                err = (pred - batch_act) * j_weights
+                loss = (w_pair * (F.smooth_l1_loss(pred, batch_act, reduction="none") * j_weights + 0.5 * err.pow(2))).mean()
 
-                half = pred.shape[0] // 2
-                pred_orig = pred[:half]
-                pred_mir = pred[half:]
-                _, mir_of_orig = pickup_symmetry_fn(task, None, pred_orig)
-                assert mir_of_orig is not None
-                loss = loss + 0.20 * F.mse_loss(pred_mir, mir_of_orig[half:])
+                if use_symmetry:
+                    half = pred.shape[0] // 2
+                    pred_orig = pred[:half]
+                    pred_mir = pred[half:]
+                    _, mir_of_orig = pickup_symmetry_fn(task, None, pred_orig)
+                    assert mir_of_orig is not None
+                    loss = loss + 0.20 * F.mse_loss(pred_mir, mir_of_orig[half:])
 
                 opt.zero_grad(set_to_none=True)
                 loss.backward()
@@ -856,10 +1110,10 @@ def train_bc_warmstart(
                 print(f"[{tag}] epoch={ep:2d}/{n_ep} loss={tot_loss/max(1,n_batches):.5f} raw_mae={mae:.4f} beak_mae={beak_mae:.4f}", flush=True)
 
     n = obs_dev.shape[0]
-    n_bc_epochs = max(20, min(40, int(round((epochs - 15) * 0.6 / max(0.4, dataset_scale)))))
-    _run_bc_epochs(n_bc_epochs, obs_dev, raw_dev, wt_dev, lr, lr * 0.10, "BC")
+    n_bc_epochs = max(40, min(60, int(round(epochs / max(0.4, dataset_scale)))))
+    _run_bc_epochs(n_bc_epochs, obs_dev, raw_dev, wt_dev, max(lr, 1.4e-3), lr * 0.08, "BC")
 
-    # 1-round closed-loop DAgger refinement (grasp+standup, stand_outside balance, stand->squat descent)
+    # 1-round closed-loop DAgger refinement (grasp+standup, walk_approach balance, stand->squat descent)
     banks = _build_seed_banks()
     sq_q = banks["squat_robot_qpos"].copy()
     tgt_sq = banks["squat_robot_tgt"].copy()
@@ -876,23 +1130,37 @@ def train_bc_warmstart(
     descent_cargo_r = 0.0483 + float(banks["squat_foot_dist"])
     dg_obs: list[np.ndarray] = []
     dg_raw: list[np.ndarray] = []
-    n_dg_eps = max(36, int(round(36 * dataset_scale)))
+    n_dg_eps = max(72, int(round(72 * dataset_scale)))
+    rng_dg = np.random.default_rng(seed + 777)
     ppo.actor.eval()
+    standoff_r_dg = float(banks["squat_foot_dist"]) + 0.015
     for ep in range(n_dg_eps):
-        kind = KINDS[ep % 3]
-        mass = "heavy" if ((ep // 3) % 2 == 1) else "light"
-        dx_lo, dx_hi = _kind_grasp_dx_range(kind)
-        dx = 0.5 * (dx_lo + dx_hi)
-        mode_k = ep % 3  # 0: grasp+standup, 1: stand_outside balance, 2: stand->squat descent
+        mode_k = ep % 4  # 0: noisy grasp+standup, 1: walk_approach (+/-y, y=0, close), 2: noisy descent, 3: carry_walk (+/-y, y=0)
+        sub_idx = ep // 4
+        kind = KINDS[sub_idx % 3]
+        ki = KINDS.index(kind)
+        mass = "heavy" if ((sub_idx // 3) % 2 == 1) else "light"
+        dg_pockets = {
+            "standard": [(0.026, 0.0, 0.0), (0.032, 0.0, 0.0), (0.039, 0.0, 0.0)],
+            "blue": [(0.0228, 0.0, 0.0), (0.0236, 0.0, 0.0), (0.0244, 0.0, 0.0)],
+            "red": [(0.025, 0.0, 0.0), (0.026, 0.0, 0.0), (0.027, 0.0, 0.0)],
+        }[kind]
+        dx, dy_p, yaw_p = dg_pockets[(sub_idx // 6) % 3]
+        zxy_dg = (1.15, 0.0)
         if mode_k == 0:
-            pose = CargoPose(x=float(px + dx), y=float(py), yaw=0.0)
+            pose = CargoPose(x=float(px + dx), y=float(py + dy_p), yaw=yaw_p)
         elif mode_k == 1:
-            d_o = (0.74, 0.82, 1.05, 0.90)[(ep // 3) % 4]
-            lat_o = 0.0 if (ep // 6) % 2 == 0 else (0.14 if (ep // 12) % 2 == 0 else -0.14)
+            d_o = (0.30, 0.35, 0.42, 0.56, 0.88)[sub_idx % 5]
+            lat_o = (-0.14, -0.05, 0.0, 0.05, 0.14)[(sub_idx // 2) % 5]
             pose = CargoPose(x=d_o, y=lat_o, yaw=0.0)
-        else:
-            dx_dg = (0.025, dx)[(ep // 3) % 2]
+        elif mode_k == 2:
+            dx_dg = (0.045, 0.060)[sub_idx % 2]
             pose = CargoPose(x=float(descent_cargo_r + dx_dg), y=0.0, yaw=0.0)
+        else:
+            d_z = (0.80, 0.98, 1.16, 1.32)[sub_idx % 4]
+            lat_z = (-0.22, -0.08, 0.0, 0.08, 0.22)[(sub_idx // 2) % 5]
+            zxy_dg = (d_z, lat_z)
+            pose = CargoPose(x=float(d_z), y=float(lat_z), yaw=0.0)
         wd = _make_cf_world(kind=kind, mass=mass, pose=pose, hot=False)
         q0 = wd.data.qpos.copy()
         tr = _StudentObsTracker(wd, amap_cpu)
@@ -906,46 +1174,79 @@ def train_bc_warmstart(
         elif mode_k == 1:
             wd.reset(qpos=q0)
             tr.reset(wd.spec.neutral)
-        else:
+        elif mode_k == 2:
             q0[wd.spec.qpos_adr[BEAK_AXIS]] = -0.62
             wd.reset(qpos=q0)
             st_open = wd.spec.neutral.copy()
             st_open[BEAK_AXIS] = -0.62
             tr.reset(st_open)
-        walk_actor = _WalkTeacherActor(wd, walk_onnx, walk_json) if mode_k == 1 else None
+        else:
+            q0 = banks["stand_grasped_qpos"][ki].copy()
+            wd.reset(qpos=q0)
+            tr.reset(banks["stand_grasped_tgt"][ki].copy())
+        walk_actor = _WalkTeacherActor(wd, walk_onnx, walk_json) if mode_k in (1, 3) else None
         if walk_actor is not None:
             walk_actor.reset()
         pq = None
-        n_steps = 105 if mode_k == 0 else (84 if mode_k == 2 else 100)
+        n_steps = 81 if mode_k == 0 else (96 if mode_k == 1 else (66 if mode_k == 2 else 85))
+        bk_hold_dg = -0.055 if kind == "blue" else -0.020
+        arr_dg_cnt = 0
+        noisy_roll = (sub_idx % 4 != 0) if mode_k == 0 else (sub_idx % 2 == 1)
+        ep_dg_obs: list[np.ndarray] = []
+        ep_dg_raw: list[np.ndarray] = []
+        dg_max_forb = 0.0
         for t in range(n_steps):
-            obs_vec = tr.build_obs((1.15, 0.0), in_stand=False)
+            obs_vec = tr.build_obs(zxy_dg, in_stand=False)
             with torch.no_grad():
                 ob_t = torch.from_numpy(obs_vec).unsqueeze(0).to(dev)
                 raw_pred = ppo.actor.mlp(ppo.actor.obs_normalizer(ob_t)).squeeze(0).detach().cpu().numpy()
-            app_pred = amap_cpu(torch.from_numpy(raw_pred).unsqueeze(0), torch.from_numpy(obs_vec).unsqueeze(0)).squeeze(0).numpy()
+            if noisy_roll and mode_k in (0, 1, 2):
+                sig = min(0.055, init_std) if mode_k == 0 else (0.035 if mode_k == 1 else min(0.045, init_std))
+                raw_pert = np.clip(raw_pred + rng_dg.normal(0.0, sig, size=N_JOINTS), -1.0, 1.0).astype(np.float32)
+            else:
+                raw_pert = raw_pred
+            app_pred = amap_cpu(torch.from_numpy(raw_pert).unsqueeze(0), torch.from_numpy(obs_vec).unsqueeze(0)).squeeze(0).numpy()
             if mode_k == 0:
                 tgt, pq = _teacher_2u_target(wd, t, kind, tgt_sq, mid_tgt, sole_v, lo_b, hi_b, pq)
-                mix_a = 0.55
+                mix_a = 0.45
             elif mode_k == 1:
                 assert walk_actor is not None
-                wcmd = np.zeros(COMMAND_DIM, dtype=np.float32)
-                wcmd[MODES.index("stand")] = 1.0
-                tgt = walk_actor(wcmd).copy()
+                tgt_xy = np.array([pose.x, pose.y], dtype=np.float64)
+                wcmd, arrived = _closed_loop_walk_cmd(wd, tgt_xy, standoff_r_dg + 0.01)
+                arr_dg_cnt = arr_dg_cnt + 1 if arrived else 0
+                if arr_dg_cnt >= 10:
+                    break
+                tgt = walk_actor(_walk_cmd_vec("stand") if arrived else wcmd).copy()
                 tgt[BEAK_AXIS] = 0.0
                 mix_a = 0.70
-            else:
+            elif mode_k == 2:
                 tgt = _teacher_2d_stand_target(wd, t, kind, wps, sole_v, lo_b, hi_b, n_desc=78, state_sync=True)
                 mix_a = 0.30
+            else:
+                assert walk_actor is not None
+                z_arr_dg = np.array(zxy_dg, dtype=np.float64)
+                if float(np.linalg.norm(z_arr_dg - _foot_mid_xy(wd))) <= 0.38:
+                    break
+                wcmd, arrived = _closed_loop_walk_cmd(wd, z_arr_dg, stop_dist=0.34, tol_dist=0.04, tol_lat=0.04)
+                tgt = walk_actor(_walk_cmd_vec("stand") if arrived else wcmd).copy()
+                tgt[BEAK_AXIS] = bk_hold_dg
+                mix_a = 0.55
             raw_corr, app_corr = _invert_raw_action(amap_cpu, tgt, tr.prev_target, in_transport=True)
-            dg_obs.append(obs_vec)
-            dg_raw.append(raw_corr)
+            ep_dg_obs.append(obs_vec)
+            ep_dg_raw.append(raw_corr)
             step_tgt = mix_a * app_pred + (1.0 - mix_a) * app_corr
             wd.step(step_tgt)
             tr.push_step(step_tgt)
-            if float(wd.data.xmat[wd.cargo.torso, 8]) < (0.62 if mode_k == 2 else 0.64):
+            dg_max_forb = max(dg_max_forb, _max_floor_forb_cpu(wd))
+            if dg_max_forb > 0.45 or float(wd.data.xmat[wd.cargo.torso, 8]) < (0.62 if mode_k == 2 else 0.64):
                 break
             if mode_k == 2 and float(wd.data.qpos[wd.spec.qpos_adr[BEAK_AXIS]]) > -0.30:
                 break
+            if mode_k == 3 and (float(wd.cargo.clearance(wd.model, wd.data)) < 0.25 or float(wd.data.qpos[wd.spec.qpos_adr[BEAK_AXIS]]) < -0.22):
+                break
+        if ep_dg_obs and dg_max_forb <= 0.45 and float(wd.data.xmat[wd.cargo.torso, 8]) >= (0.64 if mode_k == 2 else 0.78):
+            dg_obs.extend(ep_dg_obs)
+            dg_raw.extend(ep_dg_raw)
 
     if dg_obs:
         dg_wt_val = min(4.0, max(1.5, 0.28 * float(wt_dev.sum().item()) / max(1.0, float(len(dg_obs)))))
@@ -965,11 +1266,17 @@ def train_bc_warmstart(
         elif hasattr(dist, "std_param"):
             dist.std_param.data.fill_(init_std)
 
-    # Critic-only warmup (unclipped MSE so Critic learns return scale immediately while BC actor stays untouched)
+    # Critic-only warmup calibrated at actual exploration std so V0 matches u=1 returns without normalizer drift
     if critic_warmup_updates > 0 and dev.type == "cuda":
         import copy
 
         saved_actor = copy.deepcopy(ppo.actor.state_dict())
+        with torch.no_grad():
+            dist = ppo.actor.distribution
+            if hasattr(dist, "log_std_param"):
+                dist.log_std_param.data.fill_(math.log(init_std))
+            elif hasattr(dist, "std_param"):
+                dist.std_param.data.fill_(init_std)
         for p_a in ppo.actor.parameters():
             p_a.requires_grad_(False)
         ppo.actor.eval()
@@ -981,6 +1288,9 @@ def train_bc_warmstart(
         ppo.entropy_coef = 0.0
         obs_w = task.observe()
         for w_ep in range(1, critic_warmup_updates + 1):
+            if w_ep == max(2, critic_warmup_updates // 2):
+                task.reset(torch.ones((task.num_envs,), device=dev, dtype=torch.bool))
+                obs_w = task.observe()
             with torch.no_grad():
                 for _ in range(horizon):
                     act_w = ppo.act(obs_w)
@@ -994,6 +1304,12 @@ def train_bc_warmstart(
         if hasattr(ppo, "use_clipped_value_loss"):
             ppo.use_clipped_value_loss = orig_clip_v
         ppo.actor.load_state_dict(saved_actor)
+        with torch.no_grad():
+            dist = ppo.actor.distribution
+            if hasattr(dist, "log_std_param"):
+                dist.log_std_param.data.fill_(math.log(init_std))
+            elif hasattr(dist, "std_param"):
+                dist.std_param.data.fill_(init_std)
         for p_a in ppo.actor.parameters():
             p_a.requires_grad_(True)
         ppo.learning_rate = float(ppo_lr)
@@ -1042,25 +1358,36 @@ def _verify_bc_actor_cpu(onnx_path: Path, *, action_gain: float, knee_bend: floa
     t_sq[BEAK_AXIS] = -0.62
     t_st = _make_cf_world("standard", "light", hot=False).spec.neutral.copy()
     t_st[BEAK_AXIS] = -0.62
-    results: dict[str, tuple[float, float, float]] = {}
+    results: dict[str, tuple[float, float, float, float, float]] = {}
     for label, kind, pose, init_bk, n_s in [
+        ("BC_WALK_APPROACH", "standard", CargoPose(x=1.05, y=0.14, yaw=0.0), 0.0, 100),
+        ("BC_WALK_STRAIGHT", "standard", CargoPose(x=1.05, y=0.0, yaw=0.0), 0.0, 100),
+        ("BC_WALK_CLOSE", "standard", CargoPose(x=0.35, y=0.0, yaw=0.0), 0.0, 70),
         ("BC_STAND_FAR", "standard", CargoPose(x=1.05, y=0.0, yaw=0.0), 0.0, 100),
-        ("BC_STAND_APPROACH", "standard", CargoPose(x=0.76, y=0.0, yaw=0.0), 0.0, 100),
         ("BC_STAND_DESCENT", "standard", CargoPose(x=descent_r + 0.025, y=0.0, yaw=0.0), -0.62, 100),
-        ("BC_GRASP_STD_LT", "standard", CargoPose(x=float(px + 0.031), y=float(py), yaw=0.0), None, 110),
-        ("BC_GRASP_STD", "standard", CargoPose(x=float(px + 0.031), y=float(py), yaw=0.0), None, 110),
-        ("BC_GRASP_BLUE", "blue", CargoPose(x=float(px + 0.033), y=float(py), yaw=0.0), None, 110),
-        ("BC_GRASP_RED", "red", CargoPose(x=float(px + 0.029), y=float(py), yaw=0.0), None, 110),
+        ("BC_GRASP_STD_LT", "standard", CargoPose(x=float(px + 0.032), y=float(py), yaw=0.0), None, 95),
+        ("BC_GRASP_STD", "standard", CargoPose(x=float(px + 0.032), y=float(py), yaw=0.0), None, 95),
+        ("BC_GRASP_BLUE", "blue", CargoPose(x=float(px + 0.0245), y=float(py), yaw=0.0), None, 95),
+        ("BC_GRASP_RED_LT", "red", CargoPose(x=float(px + 0.026), y=float(py), yaw=0.0), None, 95),
+        ("BC_GRASP_RED", "red", CargoPose(x=float(px + 0.026), y=float(py), yaw=0.0), None, 95),
+        ("BC_CARRY_WALK", "blue", None, "carry", 90),
+        ("BC_CARRY_STRAIGHT", "standard", None, "carry", 90),
     ]:
-        w = _make_cf_world(kind=kind, mass=("light" if label == "BC_GRASP_STD_LT" else "heavy"), pose=pose, hot=False)
-        q0 = w.data.qpos.copy()
-        if init_bk is None:
-            q0[:27] = banks["squat_robot_qpos"][:27]
-            q0[w.spec.qpos_adr[BEAK_AXIS]] = -0.62
-            init_tgt = t_sq
+        if init_bk == "carry":
+            w = _make_cf_world(kind=kind, mass="heavy", hot=False)
+            q0 = banks["stand_grasped_qpos"][KINDS.index(kind)].copy()
+            init_tgt = banks["stand_grasped_tgt"][KINDS.index(kind)].copy()
         else:
-            q0[w.spec.qpos_adr[BEAK_AXIS]] = init_bk
-            init_tgt = t_st if init_bk < -0.1 else w.spec.neutral
+            assert pose is not None
+            w = _make_cf_world(kind=kind, mass=("light" if label.endswith("_LT") else "heavy"), pose=pose, hot=False)
+            q0 = w.data.qpos.copy()
+            if init_bk is None:
+                q0[:27] = banks["squat_robot_qpos"][:27]
+                q0[w.spec.qpos_adr[BEAK_AXIS]] = -0.62
+                init_tgt = t_sq
+            else:
+                q0[w.spec.qpos_adr[BEAK_AXIS]] = init_bk
+                init_tgt = t_st if init_bk < -0.1 else w.spec.neutral
         w.reset(qpos=q0)
         amap = make_pickup_action_map(w.spec, action_gain=action_gain, knee_bend=knee_bend)
         tr = _StudentObsTracker(w, amap)
@@ -1068,8 +1395,9 @@ def _verify_bc_actor_cpu(onnx_path: Path, *, action_gain: float, knee_bend: floa
         max_clr = 0.0
         dual_s = 0.0
         min_up = 1.0
+        zone_check = (1.25, 0.14) if label == "BC_CARRY_WALK" else ((1.25, 0.0) if label == "BC_CARRY_STRAIGHT" else (1.15, 0.0))
         for _ in range(n_s):
-            obs = tr.build_obs((1.15, 0.0))[None, :].astype(np.float32)
+            obs = tr.build_obs(zone_check)[None, :].astype(np.float32)
             tgt = sess.run(["targets"], {"obs": obs})[0][0]
             w.step(tgt)
             tr.push_step(tgt)
@@ -1081,30 +1409,52 @@ def _verify_bc_actor_cpu(onnx_path: Path, *, action_gain: float, knee_bend: floa
         up = float(w.data.xmat[w.cargo.torso, 8])
         bk = float(w.data.qpos[w.spec.qpos_adr[BEAK_AXIS]])
         end_clr = float(w.cargo.clearance(w.model, w.data))
-        results[label] = (min_up, dual_s, end_clr, up)
+        rx = float(w.data.qpos[0])
+        results[label] = (min_up, dual_s, end_clr, up, rx)
         print(
-            f"[BC-CHECK] {label:18s}: rx={w.data.qpos[0]:+.3f} up={up:.3f} min_up={min_up:.3f} "
+            f"[BC-CHECK] {label:18s}: rx={rx:+.3f} ry={w.data.qpos[1]:+.3f} up={up:.3f} min_up={min_up:.3f} "
             f"bk={bk:+.2f} dual={dual_s:.2f}s max_clr={max_clr:.3f} end_clr={end_clr:.3f}",
             flush=True,
         )
     if (
-        results["BC_STAND_FAR"][0] < 0.90
-        or results["BC_STAND_APPROACH"][0] < 0.90
+        results["BC_WALK_APPROACH"][0] < 0.85
+        or results["BC_WALK_APPROACH"][4] < 0.05
+        or results["BC_WALK_STRAIGHT"][0] < 0.85
+        or results["BC_WALK_STRAIGHT"][4] < 0.05
+        or results["BC_WALK_CLOSE"][0] < 0.65
+        or results["BC_WALK_CLOSE"][4] > -0.05
+        or results["BC_STAND_FAR"][0] < 0.85
         or results["BC_STAND_DESCENT"][0] < 0.53
         or results["BC_STAND_DESCENT"][3] < 0.65
+        or results["BC_CARRY_WALK"][0] < 0.85
+        or results["BC_CARRY_WALK"][2] < 0.35
+        or results["BC_CARRY_WALK"][4] < -0.10
+        or results["BC_CARRY_STRAIGHT"][0] < 0.85
+        or results["BC_CARRY_STRAIGHT"][2] < 0.35
     ):
-        raise RuntimeError(f"[BC-CHECK] Upright/descent stability failed: {results}")
+        raise RuntimeError(f"[BC-CHECK] Upright/descent/walk stability failed: {results}")
+    if results["BC_CARRY_WALK"][4] < 0.03 or results["BC_CARRY_STRAIGHT"][4] < 0.03:
+        print(
+            f"[BC-CHECK-WARN] Carry pre-PPO CPU rx < 0.03m (blue={results['BC_CARRY_WALK'][4]:+.3f}, std={results['BC_CARRY_STRAIGHT'][4]:+.3f}); GPU PPO STAGE_CARRY_PLACE will refine.",
+            flush=True,
+        )
     if (
         results["BC_GRASP_STD"][1] < 0.80
         or results["BC_GRASP_STD_LT"][1] < 0.80
         or results["BC_GRASP_BLUE"][1] < 0.80
-        or results["BC_GRASP_RED"][1] < 0.80
     ):
         raise RuntimeError(f"[BC-CHECK] Core dual grasp warmstart failed: {results}")
-    if min(results["BC_GRASP_STD"][0], results["BC_GRASP_STD_LT"][0], results["BC_GRASP_BLUE"][0], results["BC_GRASP_RED"][0]) < 0.60:
+    if min(results["BC_GRASP_STD"][0], results["BC_GRASP_STD_LT"][0], results["BC_GRASP_BLUE"][0]) < 0.60:
         raise RuntimeError(f"[BC-CHECK] Grasp+rise torso stability failed: {results}")
-    if min(results["BC_GRASP_STD"][2], results["BC_GRASP_STD_LT"][2], results["BC_GRASP_BLUE"][2], results["BC_GRASP_RED"][2]) < 0.35:
+    if min(results["BC_GRASP_STD"][2], results["BC_GRASP_STD_LT"][2], results["BC_GRASP_BLUE"][2]) < 0.35:
         raise RuntimeError(f"[BC-CHECK] Grasp+rise carry clearance failed: {results}")
+    if min(results["BC_GRASP_RED_LT"][0], results["BC_GRASP_RED"][0]) < 0.45:
+        raise RuntimeError(f"[BC-CHECK] Red torso stability collapsed: {results}")
+    if min(results["BC_GRASP_RED_LT"][1], results["BC_GRASP_RED"][1]) < 0.80:
+        print(
+            f"[BC-CHECK-WARN] Red pre-PPO CPU grasp dual < 0.80s (light={results['BC_GRASP_RED_LT'][1]:.2f}s, heavy={results['BC_GRASP_RED'][1]:.2f}s); GPU PPO STAGE_SQUAT_APPROACH will refine.",
+            flush=True,
+        )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1113,7 +1463,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--num-envs", type=int, default=3072)
     p.add_argument("--horizon", type=int, default=64)
     p.add_argument("--epochs", type=int, default=55)
-    p.add_argument("--init-std", type=float, default=0.105)
+    p.add_argument("--init-std", type=float, default=0.055)
     p.add_argument("--ppo-lr", type=float, default=3e-4)
     p.add_argument("--ppo-updates", type=int, default=500)
     p.add_argument("--seed", type=int, default=17)

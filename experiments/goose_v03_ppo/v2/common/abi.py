@@ -40,7 +40,7 @@ V2_ABI_VERSION = 2
 CLOCK_DIM = 2
 V2_OBS_DIM = OBS_DIM + CLOCK_DIM  # 266 = 4*60 proprio + 24 command + 2 clock
 NON_CYCLIC_CLOCK = (0.0, 1.0)
-_MAIN_ARTIFACTS_BASE = Path("/home/ethan/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts")
+_MAIN_ARTIFACTS_BASE = Path.home() / "Projects/Sai_Lab/Bevy_Sim2Sim/artifacts"
 
 
 def shared_artifacts_root() -> Path:
@@ -48,9 +48,12 @@ def shared_artifacts_root() -> Path:
     override = os.environ.get("GOOSE_V2_ARTIFACTS_DIR")
     if override:
         return Path(override)
+    local_v2 = ARTIFACTS / "goose_v03r3_ppo_v2_20261211"
+    if local_v2.is_dir():
+        return local_v2
     if _MAIN_ARTIFACTS_BASE.is_dir():
         return _MAIN_ARTIFACTS_BASE / "goose_v03r3_ppo_v2_20261211"
-    return ARTIFACTS / "goose_v03r3_ppo_v2_20261211"
+    return local_v2
 
 BEAK_MIN_RAD = -0.65
 BEAK_MAX_RAD = 0.0

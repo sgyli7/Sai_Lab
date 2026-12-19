@@ -111,7 +111,7 @@ CORNER_MAP: dict[str, tuple[str, bool]] = {
     "heavy_hot": ("heavy", True),
 }
 
-_MAIN_V1_ARTIFACTS = Path("/home/ethan/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_20261202")
+_MAIN_V1_ARTIFACTS = Path.home() / "Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_20261202"
 
 
 class SkillState(str, Enum):
@@ -290,12 +290,17 @@ def _resolve_eval_final(eval_json: Path, *, allow_option_a: bool = False) -> tup
 
 
 def _default_squat_manifest() -> Path:
-    preferred = _MAIN_V1_ARTIFACTS / "squat_phase_release/release.json"
-    if preferred.is_file():
-        return preferred
-    fallback = SQUAT_RELEASE_DIR / "release.json"
-    if fallback.is_file():
-        return fallback
+    for base in (V1_OUTPUT, SQUAT_RELEASE_DIR.parent, _MAIN_V1_ARTIFACTS):
+        rel = base / "squat_phase_release/release.json"
+        if rel.is_file():
+            return rel
+    for base in (V1_OUTPUT, SQUAT_RELEASE_DIR.parent, _MAIN_V1_ARTIFACTS):
+        actor = base / "squat_phase_ppo_round2/actor.onnx"
+        if actor.is_file():
+            return actor
+    doc_actor = Path(__file__).resolve().parents[4] / "Bevy_Sim2Sim/docs/goose_v03r3_ppo_v2/models/brood_squat/actor.onnx"
+    if doc_actor.is_file():
+        return doc_actor
     return V1_OUTPUT / "squat_phase_release/release.json"
 
 
@@ -349,6 +354,10 @@ def _build_squat_spec(squat_manifest: Path, *, status: str = "verified", source:
         )
     if mpath.is_file() and mpath.suffix == ".onnx":
         pjson = mpath.with_name("policy.json")
+        is_verified_round2 = (
+            source == "squat_phase_release"
+            and mpath.parent.name in ("squat_phase_ppo_round2", "brood_squat")
+        )
         return SkillSpec(
             name="brood_squat",
             onnx_path=mpath,
@@ -360,7 +369,11 @@ def _build_squat_spec(squat_manifest: Path, *, status: str = "verified", source:
             clock_mode="phase_spline_11s",
             abi="squat_phase_v1",
             squat_manifest=None,
-            notes="Direct brood-squat ONNX override",
+            notes=(
+                "Verified 96/96 PASS finite brood-squat phase actor"
+                if is_verified_round2
+                else "Direct brood-squat ONNX override"
+            ),
         )
     raise FileNotFoundError(f"Brood squat manifest or ONNX not found: {mpath}")
 

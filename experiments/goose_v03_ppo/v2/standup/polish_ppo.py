@@ -451,7 +451,7 @@ def eval_batch_policy(
             max_sp = torch.where(al, torch.maximum(max_sp, sp_viol), max_sp)
             for s_i in range(st["hb4"].shape[1]):
                 hb_s = st["hb4"][:, s_i]
-                risen_s = (st["com_z"] > (init_com_z + 0.010)) | (st["xipos_z4"][:, s_i] > (init_xipos_z + 0.010))
+                risen_s = st["xipos_z4"][:, s_i] > (init_xipos_z + 0.010)
                 hb_streak = torch.where(al & risen_s & (hb_s >= 5.0), hb_streak + 1, torch.where(al, torch.zeros_like(hb_streak), hb_streak))
                 max_hb_streak = torch.maximum(max_hb_streak, hb_streak)
                 hb_unload_streak = torch.where(al & risen_s & (hb_s < 5.0), hb_unload_streak + 1, torch.where(al, torch.zeros_like(hb_unload_streak), hb_unload_streak))
@@ -533,9 +533,9 @@ def main() -> None:
     ap.add_argument("--warmup-updates", type=int, default=12)
     ap.add_argument("--updates", type=int, default=260)
     ap.add_argument("--eval-interval", type=int, default=15)
-    ap.add_argument("--init-std", type=float, default=0.036)
-    ap.add_argument("--end-max-std", type=float, default=0.012)
-    ap.add_argument("--min-std", type=float, default=0.009)
+    ap.add_argument("--init-std", type=float, default=0.055)
+    ap.add_argument("--end-max-std", type=float, default=0.015)
+    ap.add_argument("--min-std", type=float, default=0.010)
     ap.add_argument("--skip-merge", action="store_true")
     args = ap.parse_args()
 
@@ -666,7 +666,7 @@ def main() -> None:
                 else:
                     raw = raw_det
                 raw[:, BEAK_AXIS] = 0.0
-                if sk in (18, 30, 45, 65, 90, 120) and trial == 0:
+                if sk in (6, 12, 18, 24, 32, 55, 90) and trial == 0:
                     snap_steps[sk] = task_eval.snapshot()
                 ep_o.append(ob["actor"].cpu())
                 ep_a.append(raw_det.cpu())
@@ -703,6 +703,12 @@ def main() -> None:
                 if d_i == 1 and trial == 0:
                     anc_back_o.append(o_stack)
                     anc_back_a.append(a_stack)
+                elif trial == 0 and len(ep_o) > 60:
+                    # Anchor ONLY post-impact stand/catch frames (k>=55) for FLR so k=0..54 can freely reshape
+                    late_o = torch.stack([step_o[pick[:24]] for step_o in ep_o[55:]], dim=0).reshape(-1, 266)
+                    late_a = torch.stack([step_a[pick[:24]] for step_a in ep_a[55:]], dim=0).reshape(-1, 18)
+                    anc_back_o.append(late_o)
+                    anc_back_a.append(late_a)
 
     # Also harvest T012 stand anchor from v15
     task_eval.set_progress(0.0)
@@ -775,15 +781,12 @@ def main() -> None:
     if hasattr(task_train, "dir_sp_tol"):
         task_train.dir_sp_tol.fill_(0.0005)
 
-    # Rebuild PPO on task_train preserving trained actor + calibrated obs_normalizer, fresh critic for shaped reward
+    # Rebuild PPO on task_train preserving BOTH trained actor & critic from v15 (no random critic shock!)
     actor_sd = copy.deepcopy(ppo.actor.state_dict())
     ppo = build_v2_ppo(task_train, cfg, sample_obs=obs0)
     ppo.actor.load_state_dict(actor_sd, strict=True)
     ppo.actor.eval()
     ppo.critic.load_state_dict(ckpt15["ppo"]["critic_state_dict"], strict=True)
-    for mod in ppo.critic.mlp.modules():
-        if isinstance(mod, nn.Linear):
-            mod.reset_parameters()
     if hasattr(ppo.critic, "obs_normalizer"):
         ppo.critic.obs_normalizer.eval()
     ppo.actor.obs_normalizer.eval()
@@ -791,9 +794,9 @@ def main() -> None:
         ppo.actor.distribution.log_std_param.data.fill_(math.log(args.init_std))
         ppo.actor.distribution.log_std_param.data[BEAK_AXIS] = math.log(0.003)
 
-    ppo.optimizer = torch.optim.Adam(list(ppo.actor.parameters()) + list(ppo.critic.parameters()), lr=1.0e-3)
+    ppo.optimizer = torch.optim.Adam(list(ppo.actor.parameters()) + list(ppo.critic.parameters()), lr=3.0e-4)
     ppo.schedule = "adaptive"
-    ppo.desired_kl = 0.012
+    ppo.desired_kl = 0.008
 
     anchor_o = torch.cat(anc_back_o, dim=0).to(device) if anc_back_o else torch.empty((0, 266), device=device)
     anchor_a = torch.cat(anc_back_a, dim=0).to(device) if anc_back_a else torch.empty((0, 18), device=device)
@@ -801,6 +804,8 @@ def main() -> None:
     anchor_opt = torch.optim.AdamW(anchor_params, lr=8.0e-6, weight_decay=1e-5)
 
     best_key = (-1, -1, -1, -1, -999999, -1)
+    best_update = -1
+    best_eval: dict[str, Any] | None = None
 
     def _ppo_state() -> dict[str, Any]:
         return {
@@ -809,16 +814,35 @@ def main() -> None:
             "optimizer_state_dict": ppo.optimizer.state_dict(),
         }
 
+    def _write_summary(*, finished: bool = False) -> None:
+        summary_p = out_dir / "summary.json"
+        summary_p.write_text(
+            json.dumps(
+                {
+                    "best_key": list(best_key),
+                    "best_update": int(best_update),
+                    "elapsed_s": float(time.time() - t0),
+                    "finished": bool(finished),
+                    "best_eval": best_eval,
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
     def maybe_save(upd_idx: int, res: dict[str, Any]) -> None:
-        nonlocal best_key
+        nonlocal best_key, best_update, best_eval
         min_cl = min(res["dirs"][dn]["cl"] for dn in DIRECTIONS_LIST)
         min_r05 = min(res["dirs"][dn]["r05"] for dn in DIRECTIONS_LIST)
         min_shb = min(res["dirs"][dn]["shb"] for dn in DIRECTIONS_LIST)
         flr_ok = int(all(res["dirs"][dn]["shb"] >= int(0.84 * res["dirs"][dn]["n"]) for dn in DIRECTIONS_LIST))
         neg_p90 = int(round(-10000.0 * sum(res["dirs"][dn]["act_p90"] + res["dirs"][dn]["jam_p90"] for dn in ("front", "left", "right"))))
-        key = (min_cl, res["cl_total"], min_r05, min_shb, neg_p90 if flr_ok else -999999, res["st_total"])
+        key = (min_cl, res["cl_total"], min_r05, min_shb, res["flr_shb"], neg_p90 if flr_ok else neg_p90 - 500000, res["st_total"])
         if key > best_key:
             best_key = key
+            best_update = int(upd_idx)
+            best_eval = res
             ckpt_p = out_dir / "resume_best.pt"
             torch.save({"update": upd_idx, "ppo": _ppo_state(), "eval": res}, ckpt_p)
             export_v2_onnx(
@@ -826,6 +850,7 @@ def main() -> None:
                 skill="standup", phase_hz=0.0, receipt_path=out_dir / "policy_best.json",
                 checkpoint_path=ckpt_p, checkpoint_update=upd_idx,
             )
+            _write_summary(finished=False)
             print(f"  -> NEW BEST saved u={upd_idx}: {key}", flush=True)
 
     ev_u0 = eval_batch_policy(task_eval, world, t3_bank, eval_row_t, eval_dir_np, eval_sd_np, qadr17, lo17, hi17, fn15)
@@ -864,24 +889,24 @@ def main() -> None:
             ppo.critic.obs_normalizer.eval()
         if is_w:
             ppo.schedule = "fixed"
-            ppo.learning_rate = 1.0e-3
+            ppo.learning_rate = 3.0e-4
             ppo.entropy_coef = 0.0
             for pg in ppo.optimizer.param_groups:
-                pg["lr"] = 1.0e-3
+                pg["lr"] = 3.0e-4
             max_std_u, min_std_u = args.init_std, args.min_std
-            rev_prob = 0.35
+            rev_prob = 0.25
         else:
             frac = (upd - args.warmup_updates) / float(max(1, args.updates - 1))
             if upd == args.warmup_updates:
                 ppo.schedule = "adaptive"
-                ppo.learning_rate = 6.0e-5
+                ppo.learning_rate = 2.8e-5
                 for pg in ppo.optimizer.param_groups:
-                    pg["lr"] = 6.0e-5
-            ppo.learning_rate = max(1.5e-5, min(1.0e-4, float(ppo.learning_rate)))
+                    pg["lr"] = 2.8e-5
+            ppo.learning_rate = max(1.0e-5, min(6.0e-5, float(ppo.learning_rate)))
             ppo.entropy_coef = float(cfg.entropy_coef_start + (cfg.entropy_coef_end - cfg.entropy_coef_start) * frac)
             max_std_u = args.init_std + (args.end_max_std - args.init_std) * (frac ** 0.85)
             min_std_u = args.min_std + (0.006 - args.min_std) * frac
-            rev_prob = 0.35 * (1.0 - 0.72 * frac)  # 0.35 -> 0.10 smoothly across entire PPO!
+            rev_prob = 0.25 * (1.0 - 0.80 * frac)  # 0.25 -> 0.05 smoothly across PPO!
 
         with torch.no_grad():
             lsp = ppo.actor.distribution.log_std_param.data
@@ -915,7 +940,12 @@ def main() -> None:
 
             sp_pen = torch.where(al, (-st["sp_min"]).clamp(min=0.0), torch.zeros_like(act_s))
             sp_active = ((env_steps >= 13) | task_train.self_pen_cleared) & al & sp_pen.gt(1e-6)
-            run_max_sp = torch.where(sp_active, torch.maximum(run_max_sp, sp_pen), run_max_sp)
+            init_pen_env = (-task_train.init_self_pen).clamp_min(0.0)
+            sp_pre_worsen = (~task_train.self_pen_cleared) & al & (sp_pen > init_pen_env + 2e-5)
+            sp_viol_step = torch.where(sp_active | sp_pre_worsen, sp_pen, torch.zeros_like(sp_pen))
+            new_max_sp = torch.maximum(run_max_sp, sp_viol_step)
+            delta_sp = (new_max_sp - run_max_sp).clamp(0.0, 0.004)
+            run_max_sp = new_max_sp
 
             # Soft clearance & inward velocity damping ONLY on the 4 violating neck joints
             q_n4 = st["qpos"][:, neck_qidx]
@@ -933,10 +963,9 @@ def main() -> None:
             ny_side_start = al & (task_train.age <= 10) & (env_init_ny.abs() > 0.45)
             ny_push_out = torch.where(ny_side_start, (target_rad[:, 0] * torch.sign(env_init_ny)).clamp_min(-0.02), torch.zeros_like(env_init_ny))
 
-            # Anti-inversion guard safe for front kip-up (front goes to -0.44, threshold at -0.74)
-            inv_thresh = torch.minimum(torch.full_like(env_init_up, -0.74), env_init_up - 0.52)
-            inv_drop = torch.where(al, (inv_thresh - st["up"]).clamp(min=0.0), torch.zeros_like(env_init_up))
-            inv_kill = al & (inv_drop > 0.10) & (env_steps >= 6)
+            # Disable artificial inv_kill on FLR kip transitions so PPO explores smoothly
+            inv_drop = torch.zeros_like(env_init_up)
+            inv_kill = torch.zeros(4096, dtype=torch.bool, device=device)
 
             # 200Hz substep head+bill force streak guard
             hb_bad_cnt = torch.zeros(4096, device=device)
@@ -954,19 +983,19 @@ def main() -> None:
             )
 
             shaping = (
-                - 110.0 * delta_act
-                - 150.0 * delta_jam
-                - 14.0 * act_s.clamp(0.0, 0.05)
-                - 20.0 * jam_s.clamp(0.0, 0.05)
-                - 22.0 * clr_n4.sum(dim=-1).clamp(0.0, 0.06)
-                - 1.2 * vel_in_n4.sum(dim=-1).clamp(0.0, 2.5)
+                - 150.0 * delta_act
+                - 180.0 * delta_jam
+                - 20.0 * act_s.clamp(0.0, 0.05)
+                - 25.0 * jam_s.clamp(0.0, 0.05)
+                - 28.0 * clr_n4.sum(dim=-1).clamp(0.0, 0.06)
+                - 1.8 * vel_in_n4.sum(dim=-1).clamp(0.0, 2.5)
                 - 2.2 * ny_push_out
-                - 1.6 * hb_bad_cnt
-                - 350.0 * torch.where(sp_active, sp_pen.clamp(0.0, 0.004), torch.zeros_like(sp_pen))
-                - 10.0 * inv_drop
+                - 2.0 * hb_bad_cnt
+                - 800.0 * delta_sp
+                - 500.0 * sp_viol_step.clamp(0.0, 0.004)
                 + stand_bon
             )
-            rew_healthy = (rew + shaping).clamp_min(-2.0)
+            rew_healthy = rew.clamp_min(-3.5) + shaping.clamp(-16.0, 16.0)
             rew_shaped = torch.where((done & (~timeout)) | inv_kill, torch.full_like(rew, -22.0), rew_healthy)
             rew_adj = 0.1 * rew_shaped
 
@@ -1086,6 +1115,7 @@ def main() -> None:
         skill="standup", phase_hz=0.0, receipt_path=out_dir / "policy.json",
         checkpoint_path=ckpt_last, checkpoint_update=total_u,
     )
+    _write_summary(finished=True)
     print(f"Finished cleanly in {time.time()-t0:.1f}s -> {out_dir}", flush=True)
 
 

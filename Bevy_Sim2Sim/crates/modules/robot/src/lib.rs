@@ -9,6 +9,7 @@ pub mod contract;
 pub mod definition;
 pub mod delay;
 pub mod g1;
+pub mod goose;
 pub mod joint_feedback;
 pub mod kinematics;
 pub mod policy;

@@ -1,1 +1,4 @@
 Read and follow [bevy_engineering_rules.md](bevy_engineering_rules.md), the sole engineering standard for this subproject.
+
+> [!IMPORTANT]
+> **Architecture Direction (2026-12-16):** Sai Lab has deprecated teleoperation / imitation-learning **VLA** as a mainline direction and moved cleanly to **RUA (Streaming Generalist Brain) + V3 Perceptive PPO Cerebellum** (`50 Hz` policy / `100 Hz` implicit-PD physics + `17x11` local height-scan + auto-HoST StandUp). See [ADR_RUA_ARCHITECTURE.md](docs/goose_v03r3_ppo_v3/ADR_RUA_ARCHITECTURE.md) and [V3_ABI_SPEC.md](docs/goose_v03r3_ppo_v3/V3_ABI_SPEC.md). Treat `experiments/goose_v02_vla` and V2/handoff bundles as frozen read-only archives; existing `vla_*` identifiers in `experiments/goose_v03_ppo/v3/abi.py` remain backward-compatible aliases for RUA closed-loop waypoint control.

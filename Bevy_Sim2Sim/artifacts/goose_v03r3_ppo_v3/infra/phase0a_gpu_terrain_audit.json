@@ -1,0 +1,323 @@
+{
+  "schema": "goose-v03r3-v3-phase0a-gpu-terrain-audit-v1",
+  "worker": "v3-p0a",
+  "session": "goose-v3-p0a",
+  "tier_used": "L4",
+  "tier_attempts": [
+    {
+      "tier": "L4",
+      "ok": true,
+      "returncode": 0,
+      "elapsed_s": 32.58473827,
+      "detail": "[colab] Creating session 'goose-v3-p0a'...\n[colab] Session READY."
+    }
+  ],
+  "bootstrap": {
+    "arch": "x86_64",
+    "python": "3.12.3",
+    "cuda_available": true,
+    "gpu_name": "NVIDIA L4",
+    "gpu_count": 1,
+    "torch": "2.9.1+cu128",
+    "mujoco": "3.15.0",
+    "mujoco_warp": "3.15.0",
+    "warp": "1.15.0",
+    "rsl_rl_lib": "5.0.1",
+    "onnx": "1.23.2",
+    "onnxruntime": "1.32.0"
+  },
+  "payload": {
+    "remote_root": "/content/sai_lab",
+    "remote_pythonpath": "/content/sai_lab:/content/sai_lab/overlays/goose_source007_plane315_001",
+    "payload_size_mb": "single_rsync_synced"
+  },
+  "gpu_env": {
+    "gpu_name": "NVIDIA L4",
+    "mujoco_version": "3.15.0",
+    "mujoco_warp_version": "3.15.0",
+    "warp_version": "1.15.0",
+    "torch_version": "2.9.1+cu128"
+  },
+  "stability_100hz": {
+    "light": {
+      "all_stable": true,
+      "max_abs_eig_overall": 0.9949778745309887,
+      "beak_implicit_max_abs_eig": 0.37401727262538986,
+      "beak_explicit_max_abs_eig": 9.320228873740463,
+      "left_ankle_roll_max_abs_eig": 0.8099754220188065,
+      "right_ankle_roll_max_abs_eig": 0.809910265692314
+    },
+    "heavy": {
+      "all_stable": true,
+      "max_abs_eig_overall": 0.9949778745309887,
+      "beak_implicit_max_abs_eig": 0.3740172726253903,
+      "beak_explicit_max_abs_eig": 9.32022887374044,
+      "left_ankle_roll_max_abs_eig": 0.809975422018806,
+      "right_ankle_roll_max_abs_eig": 0.8099102656923138
+    }
+  },
+  "evaluation": {
+    "parity_pass": false,
+    "benchmark_pass": true,
+    "stability_pass": true,
+    "overall_pass": false,
+    "parity_dq_tol": 0.005,
+    "parity_scan_tol": 0.002,
+    "min_policy_sps_gate": 8000.0,
+    "max_step1_dqpos": 2.4106197443912324e-05,
+    "max_step50_dqpos": 0.007159863882615251,
+    "max_height_scan_err": 0.003337070345878601,
+    "tiles": {
+      "flat": {
+        "init_scan_max_abs_err": 7.264316082000732e-08,
+        "step1_max_abs_dqpos": 2.4105935509438213e-05,
+        "step1_max_abs_dqvel": 0.0013603219010808604,
+        "step1_max_abs_dscan": 4.023313522338867e-07,
+        "step1_gpu_ncon_env0": 8,
+        "step1_cpu_ncon": 8,
+        "step1_gpu_foot_load": [
+          77.00653076171875,
+          76.64486694335938
+        ],
+        "step1_cpu_foot_load": [
+          76.9919576394395,
+          76.65574322455427
+        ],
+        "step50_max_abs_dqpos": 0.006083522723478722,
+        "step50_max_abs_dqvel": 0.021956367121153342,
+        "step50_max_abs_dscan": 0.0002894103527069092,
+        "step50_gpu_ncon_env0": 8,
+        "step50_cpu_ncon": 8,
+        "step50_gpu_foot_load": [
+          76.96492004394531,
+          76.69158935546875
+        ],
+        "step50_cpu_foot_load": [
+          77.26711229328176,
+          76.37650950195504
+        ],
+        "gpu_beak_q_range": [
+          -0.18140959739685059,
+          0.0012448570923879743
+        ],
+        "gpu_max_abs_beak_qd": 0.8235796689987183,
+        "overflow_any": false,
+        "finite": true,
+        "tile_pass": false
+      },
+      "slope_15deg": {
+        "init_scan_max_abs_err": 1.4901161193847656e-07,
+        "step1_max_abs_dqpos": 6.982405863588392e-06,
+        "step1_max_abs_dqvel": 0.0007151285420236575,
+        "step1_max_abs_dscan": 3.674067556858063e-07,
+        "step1_gpu_ncon_env0": 8,
+        "step1_cpu_ncon": 8,
+        "step1_gpu_foot_load": [
+          71.7046127319336,
+          71.1353759765625
+        ],
+        "step1_cpu_foot_load": [
+          76.17883742034125,
+          75.58282179993768
+        ],
+        "step50_max_abs_dqpos": 0.006780507691815953,
+        "step50_max_abs_dqvel": 0.12099726766552032,
+        "step50_max_abs_dscan": 0.0008289217948913574,
+        "step50_gpu_ncon_env0": 4,
+        "step50_cpu_ncon": 4,
+        "step50_gpu_foot_load": [
+          76.44947814941406,
+          68.17973327636719
+        ],
+        "step50_cpu_foot_load": [
+          77.56151282655719,
+          75.5393302657985
+        ],
+        "gpu_beak_q_range": [
+          -0.18134742975234985,
+          0.001181490602903068
+        ],
+        "gpu_max_abs_beak_qd": 0.8263697624206543,
+        "overflow_any": false,
+        "finite": true,
+        "tile_pass": false
+      },
+      "stairs_10cm": {
+        "init_scan_max_abs_err": 9.685754776000977e-08,
+        "step1_max_abs_dqpos": 6.301110732257788e-06,
+        "step1_max_abs_dqvel": 0.0006692464819837984,
+        "step1_max_abs_dscan": 7.450580596923828e-08,
+        "step1_gpu_ncon_env0": 8,
+        "step1_cpu_ncon": 8,
+        "step1_gpu_foot_load": [
+          76.9890365600586,
+          76.6548080444336
+        ],
+        "step1_cpu_foot_load": [
+          76.9919576394395,
+          76.65574322455427
+        ],
+        "step50_max_abs_dqpos": 0.004079281999812442,
+        "step50_max_abs_dqvel": 0.029429255412803945,
+        "step50_max_abs_dscan": 5.441904067993164e-05,
+        "step50_gpu_ncon_env0": 8,
+        "step50_cpu_ncon": 8,
+        "step50_gpu_foot_load": [
+          77.30743408203125,
+          76.27776336669922
+        ],
+        "step50_cpu_foot_load": [
+          77.26711229328176,
+          76.37650950195504
+        ],
+        "gpu_beak_q_range": [
+          -0.1813570111989975,
+          0.001237402088008821
+        ],
+        "gpu_max_abs_beak_qd": 0.8246703147888184,
+        "overflow_any": false,
+        "finite": true,
+        "tile_pass": true
+      },
+      "gap_20cm": {
+        "init_scan_max_abs_err": 7.264316082000732e-08,
+        "step1_max_abs_dqpos": 2.4106197443912324e-05,
+        "step1_max_abs_dqvel": 0.001360334939596905,
+        "step1_max_abs_dscan": 4.023313522338867e-07,
+        "step1_gpu_ncon_env0": 8,
+        "step1_cpu_ncon": 8,
+        "step1_gpu_foot_load": [
+          77.0067367553711,
+          76.64506530761719
+        ],
+        "step1_cpu_foot_load": [
+          76.9919576394395,
+          76.65574322455427
+        ],
+        "step50_max_abs_dqpos": 0.007159863882615251,
+        "step50_max_abs_dqvel": 0.030909461603575217,
+        "step50_max_abs_dscan": 5.796179175376892e-05,
+        "step50_gpu_ncon_env0": 8,
+        "step50_cpu_ncon": 8,
+        "step50_gpu_foot_load": [
+          76.80227661132812,
+          77.19318389892578
+        ],
+        "step50_cpu_foot_load": [
+          77.26711229328176,
+          76.37650950195504
+        ],
+        "gpu_beak_q_range": [
+          -0.1813870370388031,
+          0.0012359069660305977
+        ],
+        "gpu_max_abs_beak_qd": 0.8247181177139282,
+        "overflow_any": false,
+        "finite": true,
+        "tile_pass": false
+      },
+      "rough_cobbles": {
+        "init_scan_max_abs_err": 3.762543201446533e-07,
+        "step1_max_abs_dqpos": 2.4105935509438213e-05,
+        "step1_max_abs_dqvel": 0.0013603219010808604,
+        "step1_max_abs_dscan": 4.0374696254730225e-05,
+        "step1_gpu_ncon_env0": 8,
+        "step1_cpu_ncon": 8,
+        "step1_gpu_foot_load": [
+          77.00653076171875,
+          76.64486694335938
+        ],
+        "step1_cpu_foot_load": [
+          76.9919576394395,
+          76.65574322455427
+        ],
+        "step50_max_abs_dqpos": 0.0006284359686247049,
+        "step50_max_abs_dqvel": 0.010456053243093955,
+        "step50_max_abs_dscan": 0.003337070345878601,
+        "step50_gpu_ncon_env0": 8,
+        "step50_cpu_ncon": 8,
+        "step50_gpu_foot_load": [
+          77.15322875976562,
+          76.46512603759766
+        ],
+        "step50_cpu_foot_load": [
+          77.26711229328176,
+          76.37650950195504
+        ],
+        "gpu_beak_q_range": [
+          -0.1813713163137436,
+          0.0012370920740067959
+        ],
+        "gpu_max_abs_beak_qd": 0.824756920337677,
+        "overflow_any": false,
+        "finite": true,
+        "tile_pass": false
+      }
+    },
+    "benchmarks": {
+      "2048": {
+        "num_envs": 2048,
+        "ticks": 100,
+        "substeps_per_tick": 2,
+        "categories": 12,
+        "height_scan_dim": 187,
+        "elapsed_s": 1.3594291450000355,
+        "policy_sps": 150651.47069507226,
+        "physics_substeps_sps": 301302.9413901445,
+        "realtime_factor": 3013.0294139014454,
+        "overflow_envs": 0,
+        "nan_envs": 0,
+        "blind_fraction": 0.4931640625,
+        "blind_zero_ok": true,
+        "peak_torch_vram_mb": 22.47265625,
+        "bench_pass": true
+      },
+      "4096": {
+        "num_envs": 4096,
+        "ticks": 100,
+        "substeps_per_tick": 2,
+        "categories": 12,
+        "height_scan_dim": 187,
+        "elapsed_s": 2.369356825000011,
+        "policy_sps": 172873.91906451155,
+        "physics_substeps_sps": 345747.8381290231,
+        "realtime_factor": 3457.478381290231,
+        "overflow_envs": 0,
+        "nan_envs": 0,
+        "blind_fraction": 0.494140625,
+        "blind_zero_ok": true,
+        "peak_torch_vram_mb": 45.84814453125,
+        "bench_pass": true
+      }
+    }
+  },
+  "stop": {
+    "stopped": true,
+    "sessions_after_stop": {
+      "count": 0,
+      "sessions": [],
+      "parsed": [],
+      "raw": "[colab] No active sessions found on server."
+    },
+    "usage_before": {
+      "balance_cu": 2612.39,
+      "usage_rate_cu_hr": 0.0,
+      "active_assignments": 0,
+      "raw": "Current balance: 2612.39 compute units\nUsage rate: 0.00/hr\nActive assignments: 0"
+    },
+    "usage_after": {
+      "balance_cu": 2612.31,
+      "usage_rate_cu_hr": 0.0,
+      "active_assignments": 0,
+      "raw": "Current balance: 2612.31 compute units\nUsage rate: 0.00/hr\nActive assignments: 0"
+    },
+    "cu_spent": 0.07999999999992724
+  },
+  "global_sessions_after_stop": {
+    "count": 0,
+    "sessions": [],
+    "parsed": [],
+    "raw": "[colab] No active sessions found on server."
+  },
+  "error": null
+}

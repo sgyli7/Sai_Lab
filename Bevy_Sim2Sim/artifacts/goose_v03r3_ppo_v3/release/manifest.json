@@ -1,0 +1,191 @@
+{
+  "schema": "goose-v3-release-manifest-v1",
+  "generated_at": "2026-12-19",
+  "abi_version": 3,
+  "obs_dim": 458,
+  "action_dim": 18,
+  "physics_hz": 100,
+  "policy_hz": 50,
+  "implicit_kd": true,
+  "architecture": "RUA (Layer 1 50/100 Hz Perceptive PPO Cerebellum + Layer 2 System 1.5 + Layer 3 Event-Driven RUA; VLA deprecated)",
+  "runtime_routing": {
+    "W / W+A / W+D": "locomotion (big forward stride + turns)",
+    "S / Q / E": "loco_manip (deadzone-free reverse & lateral strafe when loaded)",
+    "C": "loco_manip (deep squat/rise crouch when loaded, else locomotion height command)",
+    "G": "loco_manip (or pickup when loaded)",
+    "Shift+W / RUN_DECEL": "run (1.85 Hz sprint + cyclic-clock stand braking)",
+    "F / auto-fall": "standup (strict preemption over all skills)",
+    "7": "stand_hold (explicit bilateral stand on locomotion)"
+  },
+  "skills": {
+    "standup": {
+      "onnx_path": "standup/standup_v3.onnx",
+      "policy_json": "standup/policy_v3.json",
+      "sha256": "d75b665f0f5e62e638b31e170cb2d5b25f16d7dd4351ecca59e18b8e8f56a339",
+      "bytes": 2154254,
+      "phase_hz": null,
+      "source_run": "standup/host_v3_s11",
+      "source_checkpoint": "best_actor.onnx",
+      "eval_receipts": [
+        "standup/host_v3_s11/eval_best_240.json"
+      ],
+      "verified_metrics": {
+        "cpu_240_trials": {
+          "count": 240,
+          "recovered_rate": 0.7625,
+          "held_10s_rate": 0.7583,
+          "functional_stand_rate": 0.6542,
+          "strict_pass_rate": 0.2292,
+          "complex_8_functional_stand_rate": 0.7,
+          "hb_ok_rate": 0.8208,
+          "self_pen_ok_rate": 0.775,
+          "hold_rom_ok_rate": 0.9917,
+          "kipup_rom_ok_rate": 0.3333,
+          "void_fell_rate": 0.1,
+          "median_recovery_s": 2.24
+        }
+      },
+      "known_limitations": [
+        "Standard_4 group functional_stand_rate is 56.25%; kipup transient ROM pass rate is 33.33% while settled hold ROM pass rate is 99.17%.",
+        "Void fall off elevated narrow tiles occurs in 10.0% (24/240) of trials."
+      ]
+    },
+    "locomotion": {
+      "onnx_path": "locomotion/locomotion_v3.onnx",
+      "policy_json": "locomotion/policy_v3.json",
+      "sha256": "e88004be79f5c60b0c9a496f625e5825604e9b9adf22974bfeddacab821d3611",
+      "bytes": 1960539,
+      "phase_hz": 0.95,
+      "source_run": "locomotion/walk_v3_s15",
+      "source_checkpoint": "best_actor.onnx (u=1116)",
+      "eval_receipts": [
+        "locomotion/walk_v3_s15/eval_best_open_rough_flat.json",
+        "locomotion/walk_v3_s15/eval_best_standard.json"
+      ],
+      "verified_metrics": {
+        "open_rough_flat_4_trials": {
+          "count": 4,
+          "survived_rate": 1.0,
+          "mean_traversal_m": 4.0699,
+          "mean_cadence_steps_per_s": 3.0,
+          "mean_stride_advance_mm": 118.64,
+          "mean_foot_sep_x_p95_mm": 206.68,
+          "W_fwd_stride_mm_range": [
+            121.0,
+            124.0
+          ],
+          "dynamic_perturb_perc_survived_s": 8.0
+        },
+        "standard_48_trials": {
+          "count": 48,
+          "survived_rate": 0.1667,
+          "not_stalled_rate": 0.25,
+          "functional_pass_rate": 0.0208,
+          "strict_pass_rate": 0.0208,
+          "strict_winner": "standup_clutter_heavy_perceptive (rom=0.00045)"
+        }
+      },
+      "known_limitations": [
+        "Solo walk_v3_s15 fails on steep slopes, stairs, stepping stones, and gaps (0/2 each in regression).",
+        "Solo walk_v3_s15 S reverse (fails 0.30s), E strafe (fails 1.26-2.18s), and C crouch (0.000m drop) are mitigated in 3C/RUA runtime by N-skill omni routing to loco_manip_wbc_v3."
+      ]
+    },
+    "run": {
+      "onnx_path": "run/run_v3.onnx",
+      "policy_json": "run/policy_v3.json",
+      "sha256": "49f56be09b510dbfb636c00dd788e5be0ab4d7155ca2d11fabcaea975eefb00e",
+      "bytes": 1960539,
+      "phase_hz": 1.85,
+      "source_run": "run/run_v3_s9",
+      "source_checkpoint": "best_actor.onnx (u=267)",
+      "eval_receipts": [
+        "run/run_v3_s9/eval_best_standard.json",
+        "run/run_v3_s9/eval_best_open_rough_flat.json"
+      ],
+      "verified_metrics": {
+        "standard_48_trials": {
+          "count": 48,
+          "survived_rate": 0.6875,
+          "functional_pass_rate": 0.3542,
+          "strict_pass_rate": 0.0,
+          "aerial_ok_rate": 0.2708,
+          "stop_brake_ok_rate": 1.0,
+          "total_vaulting_count": 37,
+          "rough_cobbles_func_pass": "4/4 (100%)",
+          "smooth_aerial_survived": "28/28 (100%)",
+          "mean_actual_speed_mps": 0.6406
+        },
+        "open_rough_flat_12_trials": {
+          "count": 12,
+          "survived_rate": 1.0,
+          "stop_brake_ok_rate": 1.0,
+          "functional_pass_rate": 0.4167,
+          "mean_actual_speed_mps": 0.7503,
+          "vx_085_actual_mps": 0.812
+        },
+        "release_w_16phase_brake_128_trials": {
+          "survived": "128/128",
+          "stand_mode_zero_faceplants": "64/64 (<0.08 m/s in 0.354-0.443 s, end_up_min=0.999)"
+        }
+      },
+      "known_limitations": [
+        "strict_pass_rate=0/48 on standard 48-trial suite (median max_target_delta=0.1665 rad vs 0.15 threshold).",
+        "Steep slopes and gaps remain 0/4 in standard sprint evaluation."
+      ]
+    },
+    "loco_manip": {
+      "onnx_path": "wbc/loco_manip_wbc_v3.onnx",
+      "policy_json": "wbc/policy_v3.json",
+      "sha256": "072a7217b9f4a6bd4924e66c4925f7d7ab45e440cc4d8a1c329cf205accefb6e",
+      "bytes": 2157033,
+      "phase_hz": 0.95,
+      "source_run": "loco_manip_wbc/loco_manip_wbc_v3_s6",
+      "source_checkpoint": "best_loco_manip_wbc_v3.onnx (u=679)",
+      "eval_receipts": [
+        "loco_manip_wbc/loco_manip_wbc_v3_s6/eval_wbc_s6_best_pure.json",
+        "loco_manip_wbc/loco_manip_wbc_v3_s6/eval_wbc_s6_omni.json"
+      ],
+      "verified_metrics": {
+        "omni_flat_micro_4s": {
+          "S_bwd_mps": [
+            -0.272,
+            -0.282
+          ],
+          "Q_strafe_mps": [
+            0.26,
+            0.315
+          ],
+          "E_strafe_mps": [
+            -0.246,
+            -0.322
+          ],
+          "W_fwd_045_mps": [
+            0.266,
+            0.26
+          ],
+          "ramped_tp105_survived": "4/4 (min_h=0.1859 m)"
+        },
+        "suite_a_balance_12_trials": {
+          "survival_rate": 0.8333,
+          "functional_pass_rate": 0.4167,
+          "strict_pass_rate": 0.1667,
+          "strict_winners": "2/2 deep_squat_pitch_sweep (rom=0.0003)",
+          "mean_traversal_m": 0.9678,
+          "mean_pitch_rmse_rad": 0.0679
+        },
+        "suite_b_cargo_24_trials_pure_friction": {
+          "pickup_rate": 0.0417,
+          "cpu_winner": "standard__heavy_hot__00 at 10.42s (final_zone_dist=0.1927m)",
+          "gpu_winner": "standard__light_cold__00 at 8.11s",
+          "place_rate": 0.0,
+          "forbidden_ground_rate": 0.8333,
+          "fall_rate": 0.0417
+        }
+      },
+      "known_limitations": [
+        "Pure-friction Suite B pickup succeeded on standard cargo (1/24 CPU, 1/24 GPU), while place_rate=0/24 and blue/red pickup=0/8.",
+        "Red cargo's 0-4 mm sloped front lip sits below lower_bill_shell's 3.6 mm undercut (hardware geometry constraint)."
+      ]
+    }
+  }
+}

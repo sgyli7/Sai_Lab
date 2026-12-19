@@ -35,15 +35,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--total-updates", type=int, default=500)
     p.add_argument("--horizon", type=int, default=64)
     p.add_argument("--seed", type=int, default=17)
-    p.add_argument("--lr", type=float, default=3e-4)
-    p.add_argument("--desired-kl", type=float, default=0.015)
-    p.add_argument("--init-std", type=float, default=0.075)
+    p.add_argument("--lr", type=float, default=1.0e-4)
+    p.add_argument("--desired-kl", type=float, default=0.005)
+    p.add_argument("--init-std", type=float, default=0.055)
     p.add_argument("--min-std", type=float, default=0.05)
-    p.add_argument("--max-std", type=float, default=0.18)
+    p.add_argument("--max-std", type=float, default=0.14)
     p.add_argument("--entropy-start", type=float, default=0.0004)
     p.add_argument("--entropy-end", type=float, default=0.0001)
     p.add_argument("--gamma", type=float, default=0.994)
-    p.add_argument("--action-gain", type=float, default=0.42)
+    p.add_argument("--action-gain", type=float, default=0.18)
     p.add_argument("--knee-bend", type=float, default=0.30)
     p.add_argument("--checkpoint-interval", type=int, default=50)
     p.add_argument("--export-interval", type=int, default=50)
@@ -51,8 +51,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--bc-warmstart", action="store_true")
     p.add_argument("--bc-epochs", type=int, default=50)
     p.add_argument("--bc-scale", type=float, default=1.0)
-    p.add_argument("--critic-warmup-updates", type=int, default=12)
+    p.add_argument("--critic-warmup-updates", type=int, default=16)
     p.add_argument("--walk-dir", type=Path, default=None)
+    p.add_argument("--symmetry", action="store_true", help="Enable sagittal L/R mirror symmetry (off by default to avoid non-cyclic y=0 gait deadlock)")
     p.add_argument("--no-symmetry", action="store_true")
     p.add_argument("--smoke", action="store_true", help="Run a short 40-update sanity training check")
     p.add_argument("--allow-local-gpu", action="store_true")
@@ -99,9 +100,9 @@ def main(argv: list[str] | None = None) -> int:
         desired_kl=args.desired_kl,
         schedule="adaptive",
         learning_rate=args.lr,
-        num_learning_epochs=5,
+        num_learning_epochs=4,
         num_mini_batches=8,
-        clip_param=0.2,
+        clip_param=0.12,
         gamma=args.gamma,
         lam=0.95,
         checkpoint_interval=ckpt_interval,
@@ -114,14 +115,15 @@ def main(argv: list[str] | None = None) -> int:
         primary_metric_key="stage_progress_mean",
     )
 
+    use_symmetry = bool(args.symmetry and not args.no_symmetry)
     symmetry_cfg = (
-        None
-        if args.no_symmetry
-        else {
+        {
             "data_augmentation_func": pickup_symmetry_fn,
             "use_data_augmentation": True,
             "use_mirror_loss": False,
         }
+        if use_symmetry
+        else None
     )
 
     metadata = {
@@ -131,7 +133,7 @@ def main(argv: list[str] | None = None) -> int:
         "action_gain": args.action_gain,
         "knee_bend": args.knee_bend,
         "num_envs": args.num_envs,
-        "symmetry": not args.no_symmetry,
+        "symmetry": use_symmetry,
     }
 
     resume_path = args.resume
@@ -151,6 +153,7 @@ def main(argv: list[str] | None = None) -> int:
             walk_dir=args.walk_dir,
             dataset_scale=args.bc_scale,
             critic_warmup_updates=args.critic_warmup_updates,
+            use_symmetry=use_symmetry,
             existing_task=task,
         )
         torch.cuda.empty_cache()

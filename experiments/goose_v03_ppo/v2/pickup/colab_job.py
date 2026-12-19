@@ -69,18 +69,18 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--worker", default="pickup")
     parser.add_argument("--tiers", nargs="+", default=list(DEFAULT_TIERS))
-    parser.add_argument("--assign-timeout", type=float, default=120.0)
+    parser.add_argument("--assign-timeout", type=float, default=180.0)
     parser.add_argument("--run-name", default="iter1_cf_pickup")
     parser.add_argument("--mode", choices=("test", "train", "train_and_eval", "eval_only"), default="train_and_eval")
     parser.add_argument("--num-envs", type=int, default=3072)
     parser.add_argument("--total-updates", type=int, default=500)
     parser.add_argument("--horizon", type=int, default=64)
     parser.add_argument("--seed", type=int, default=17)
-    parser.add_argument("--lr", type=float, default=3e-4)
-    parser.add_argument("--init-std", type=float, default=0.075)
+    parser.add_argument("--lr", type=float, default=1.0e-4)
+    parser.add_argument("--init-std", type=float, default=0.055)
     parser.add_argument("--bc-warmstart", action="store_true")
     parser.add_argument("--bc-scale", type=float, default=1.0)
-    parser.add_argument("--critic-warmup-updates", type=int, default=14)
+    parser.add_argument("--critic-warmup-updates", type=int, default=16)
     parser.add_argument("--smoke", action="store_true")
     parser.add_argument("--skip-tests", action="store_true")
     parser.add_argument("--eval-workers", type=int, default=8)
@@ -134,17 +134,31 @@ def _run_session_pipeline(
         sync_payload(session, repo_root=repo_root)
         v02_src = repo_root / "experiments/goose_v02_vla"
         if not v02_src.is_dir():
-            v02_src = Path("/home/ethan/Projects/Sai_Lab/experiments/goose_v02_vla")
+            v02_src = Path.home() / "Projects/Sai_Lab/experiments/goose_v02_vla"
         if not v02_src.is_dir():
             raise FileNotFoundError(f"Required cargo dependency directory missing: {v02_src}")
         session.rsync_to_remote(v02_src, f"{REMOTE_ROOT}/experiments/goose_v02_vla", delete=False, copy_links=True)
 
         if args.bc_warmstart:
-            walk_teacher_dir = shared_artifacts_root() / "walk" / "best_v5_03875"
-            if not (walk_teacher_dir / "locomotion_walk.onnx").is_file():
-                walk_teacher_dir = Path("/home/ethan/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v2_20261211/walk/best_v5_03875")
-            if not (walk_teacher_dir / "locomotion_walk.onnx").is_file():
-                raise FileNotFoundError(f"Walk teacher missing for --bc-warmstart: {walk_teacher_dir}")
+            local_shared = Path.home() / "Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v2_20261211"
+            walk_candidates = (
+                (shared_artifacts_root() / "walk" / "best_v5_03875", "locomotion_walk.onnx"),
+                (shared_artifacts_root() / "walk" / "stage2_terrain_v46", "actor.onnx"),
+                (local_shared / "walk" / "best_v5_03875", "locomotion_walk.onnx"),
+                (local_shared / "walk" / "stage2_terrain_v46", "actor.onnx"),
+                (shared_artifacts_root() / "walk" / "stage1_stately_v8", "actor.onnx"),
+                (local_shared / "walk" / "stage1_stately_v8", "actor.onnx"),
+            )
+            walk_teacher_dir = None
+            walk_onnx_name = None
+            for cand_dir, onnx_name in walk_candidates:
+                if (cand_dir / onnx_name).is_file() and (cand_dir / "policy.json").is_file():
+                    walk_teacher_dir = cand_dir
+                    walk_onnx_name = onnx_name
+                    break
+            if walk_teacher_dir is None or walk_onnx_name is None:
+                raise FileNotFoundError(f"Walk teacher missing for --bc-warmstart in {walk_candidates}")
+            print(f"[COLAB-JOB] Syncing walk teacher: {walk_teacher_dir / walk_onnx_name}")
             _remote_run(session, f"mkdir -p {shlex.quote(REMOTE_ROOT + '/teacher_walk')}")
             session.rsync_to_remote(walk_teacher_dir, f"{REMOTE_ROOT}/teacher_walk", delete=False, copy_links=True)
 
@@ -235,9 +249,14 @@ def _run_session_pipeline(
             eval_out_dir = f"{remote_run_dir}/eval"
             quick_flag = " --quick" if args.eval_quick else ""
             out_json = f"{eval_out_dir}/pickup_cf_implicit_beak_kd_{'quick' if args.eval_quick else 'blind_full'}.json"
+            egl_env = f"MUJOCO_GL={shlex.quote(mujoco_gl)} "
+            if render_info.get("egl_vendor"):
+                egl_env += f"__EGL_VENDOR_LIBRARY_FILENAMES={shlex.quote(str(render_info['egl_vendor']))} "
+            if render_info.get("keep_cuda_for_egl"):
+                egl_env += "GOOSE_EVAL_KEEP_CUDA_FOR_EGL=1 "
             eval_cmd = (
                 f"mkdir -p {shlex.quote(eval_out_dir)} && "
-                f"MUJOCO_GL={shlex.quote(mujoco_gl)} "
+                f"{egl_env}"
                 f"{REMOTE_PYTHON} -u -m experiments.goose_v03_ppo.v2.eval.suite "
                 f"--skill pickup --cf-implicit-beak-kd "
                 f"--actor {shlex.quote(remote_run_dir + '/actor.onnx')} "
