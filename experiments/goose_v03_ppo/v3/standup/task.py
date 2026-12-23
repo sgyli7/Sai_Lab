@@ -33,7 +33,7 @@ from ..abi import (
     mirror_v3_actor_obs,
     v3_proprio_frame,
 )
-from ..terrain_arena import V3_TERRAIN_CATEGORIES
+from ..terrain_arena import SLOPE_15DEG_WIDE_ARENA_CENTER_XY, V3_TERRAIN_CATEGORIES
 from .fixtures import DEFAULT_FIXTURES_PATH, POSE_FAMILIES, load_standup_fixtures
 
 STAND_MODE_IDX = 11 + V3_MODES.index("stand")
@@ -163,6 +163,8 @@ def standup_symmetry_augment(
         data: dict[str, torch.Tensor] = {
             "actor": mirror_v3_actor_obs(obs["actor"], flip_gait_clock=False),
         }
+        if "teacher_actor" in obs.keys():
+            data["teacher_actor"] = mirror_v3_actor_obs(obs["teacher_actor"], flip_gait_clock=False)
         if "privileged" in obs.keys():
             data["privileged"] = mirror_standup_privileged_obs(obs["privileged"])
         mirror_td = TensorDict(data, batch_size=obs.batch_size, device=obs.device)
@@ -185,6 +187,10 @@ class V3HostStandupTask:
         max_pull_force_n: float = 85.0,
         disable_pull: bool = False,
         polish_mode: bool = False,
+        slope_polish: bool = False,
+        use_dual_critic: bool = False,
+        dual_critic_reg_weight: float = 0.35,
+        terminate_on_rom_sp: bool | None = None,
         seed: int = 17,
         hold_rom_tol_floor: float = 0.001,
         kipup_rom_tol_floor: float = 0.025,
@@ -194,7 +200,16 @@ class V3HostStandupTask:
         self.num_envs = int(world.num_envs)
         self.episode_ticks = max(1, round(float(episode_s) / V3_POLICY_DT))
         self.max_pull_force_n = 0.0 if disable_pull else float(max_pull_force_n)
-        self.polish_mode = bool(polish_mode)
+        self.slope_polish = bool(slope_polish)
+        self.polish_mode = bool(polish_mode or self.slope_polish)
+        self.use_dual_critic = bool(use_dual_critic)
+        self.dual_critic_reg_weight = float(dual_critic_reg_weight)
+        # In R2 (use_dual_critic=True) or non-polish training, ROM/SP faults use smooth hinge barriers instead of terminating episodes.
+        self.terminate_on_rom_sp = (
+            bool(self.polish_mode and not self.use_dual_critic)
+            if terminate_on_rom_sp is None
+            else bool(terminate_on_rom_sp)
+        )
         self.hold_rom_tol_floor = float(hold_rom_tol_floor)
         self.kipup_rom_tol_floor = float(kipup_rom_tol_floor)
         self.rng = torch.Generator(device=self.dev).manual_seed(int(seed))
@@ -215,12 +230,26 @@ class V3HostStandupTask:
         ).clamp(self.actions.lower, self.actions.upper)
         self.stand_ref_q[V3_BEAK_AXIS] = 0.0
         self.overhang_cat_id = V3_TERRAIN_CATEGORIES.index("overhangs")
-        self.cliff4_cat_mask = torch.zeros(len(V3_TERRAIN_CATEGORIES), dtype=torch.bool, device=self.dev)
-        self.cat_priority_w = torch.ones(len(V3_TERRAIN_CATEGORIES), dtype=torch.float32, device=self.dev)
+        # Map fixture categories to world layout tiles (supports 12-tile arena, optional slope_15deg_wide, and single-tile test worlds)
+        world_tile_map = {t.tile_id: (idx, t.center_xy) for idx, t in enumerate(world.layout.tiles)}
+        self.category_names: tuple[str, ...] = V3_TERRAIN_CATEGORIES + (
+            ("slope_15deg_wide",) if "slope_15deg_wide" in world_tile_map else ()
+        )
+        self.num_cats = len(self.category_names)
+        self.slopes_multi_cat_id = self.category_names.index("slopes_multi")
+        self.slope15_wide_cat_id = (
+            self.category_names.index("slope_15deg_wide") if "slope_15deg_wide" in self.category_names else -1
+        )
+        self.leg_non_ankle_idx = torch.tensor([6, 7, 8, 9, 12, 13, 14, 15], dtype=torch.long, device=self.dev)
+        self.cliff4_cat_mask = torch.zeros(self.num_cats, dtype=torch.bool, device=self.dev)
+        self.cat_priority_w = torch.ones(self.num_cats, dtype=torch.float32, device=self.dev)
         for cat in CLIFF4_CATEGORIES:
-            cid = V3_TERRAIN_CATEGORIES.index(cat)
+            cid = self.category_names.index(cat)
             self.cliff4_cat_mask[cid] = True
             self.cat_priority_w[cid] = float(CLIFF4_MINING_WEIGHTS.get(cat, 1.0))
+        if self.slope15_wide_cat_id >= 0:
+            self.cliff4_cat_mask[self.slope15_wide_cat_id] = True
+            self.cat_priority_w[self.slope15_wide_cat_id] = 2.5
         self.prone_fam_id = POSE_FAMILIES.index("prone")
         self.right_fam_id = POSE_FAMILIES.index("right")
         self.overhang_stand_ref_q = torch.as_tensor(
@@ -245,15 +274,16 @@ class V3HostStandupTask:
             m_val = 1 if getattr(world, "mass", "light") == "heavy" else 0
             self.env_mass_id = torch.full((self.num_envs,), m_val, dtype=torch.long, device=self.dev)
 
-        # Map fixture categories to world layout tiles (supports both 12-tile arena and single-tile test worlds)
-        world_tile_map = {t.tile_id: (idx, t.center_xy) for idx, t in enumerate(world.layout.tiles)}
-        self.cat_to_world_tile = torch.zeros(len(V3_TERRAIN_CATEGORIES), dtype=torch.long, device=self.dev)
-        self.cat_offset_xy = torch.zeros((len(V3_TERRAIN_CATEGORIES), 2), dtype=torch.float32, device=self.dev)
+        self.cat_to_world_tile = torch.zeros(self.num_cats, dtype=torch.long, device=self.dev)
+        self.cat_offset_xy = torch.zeros((self.num_cats, 2), dtype=torch.float32, device=self.dev)
         from ...v3.terrain_arena import ARENA_GRID_COLS, ARENA_TILE_SPACING_M
 
-        for cat_idx, cat in enumerate(V3_TERRAIN_CATEGORIES):
-            ax = float((cat_idx % ARENA_GRID_COLS) * ARENA_TILE_SPACING_M)
-            ay = float((cat_idx // ARENA_GRID_COLS) * ARENA_TILE_SPACING_M)
+        for cat_idx, cat in enumerate(self.category_names):
+            if cat == "slope_15deg_wide":
+                ax, ay = SLOPE_15DEG_WIDE_ARENA_CENTER_XY
+            else:
+                ax = float((cat_idx % ARENA_GRID_COLS) * ARENA_TILE_SPACING_M)
+                ay = float((cat_idx // ARENA_GRID_COLS) * ARENA_TILE_SPACING_M)
             if cat in world_tile_map:
                 w_idx, (wx, wy) = world_tile_map[cat]
                 self.cat_to_world_tile[cat_idx] = w_idx
@@ -284,10 +314,37 @@ class V3HostStandupTask:
 
         self.idx_table: list[list[torch.Tensor]] = []
         self.pool_cell_inv_w: list[list[torch.Tensor]] = []
+        self.slope_polish_pool_w: list[list[torch.Tensor]] = []
+        # R3c / R3e --slope-polish target terrain allocation:
+        if self.slope15_wide_cat_id >= 0:
+            slope_polish_cat_target: dict[str, float] = {
+                "slope_15deg_wide": 0.45,
+                "slopes_multi": 0.10,
+                "curbs_dropoffs": 0.12,
+                "stairs_varied": 0.08,
+                "standup_clutter": 0.075,
+                "rough_cobbles": 0.075,
+                "flat_micro": 0.10,
+            }
+        else:
+            slope_polish_cat_target = {
+                "slopes_multi": 0.50,
+                "curbs_dropoffs": 0.12,
+                "stairs_varied": 0.08,
+                "standup_clutter": 0.075,
+                "rough_cobbles": 0.075,
+                "flat_micro": 0.15,
+            }
+        slope_cat_target_t = torch.tensor(
+            [float(slope_polish_cat_target.get(c, 0.0)) for c in self.category_names],
+            dtype=torch.float32,
+            device=self.dev,
+        )
         clean_beak = self.fix_init_excess[:, V3_BEAK_AXIS] <= 0.002
         for mid in range(2):
             rows: list[torch.Tensor] = []
             w_rows: list[torch.Tensor] = []
+            sp_w_rows: list[torch.Tensor] = []
             for tid in range(4):
                 matches = ((self.fix_mass_id == mid) & (self.fix_tier == tid) & clean_beak).nonzero().flatten()
                 if matches.numel() == 0:
@@ -300,13 +357,29 @@ class V3HostStandupTask:
                     matches = torch.arange(self.fix_qpos.shape[0], dtype=torch.long, device=self.dev)
                 rows.append(matches)
                 # Inverse (category, family) cell frequency so hard categories with fewer settled fixtures aren't starved
-                cell_ids = self.fix_tile_idx[matches] * self.num_families + self.fix_family_id[matches]
-                n_cells = len(V3_TERRAIN_CATEGORIES) * self.num_families
+                m_cats = self.fix_tile_idx[matches]
+                m_fams = self.fix_family_id[matches]
+                cell_ids = m_cats * self.num_families + m_fams
+                n_cells = self.num_cats * self.num_families
                 cell_counts = torch.bincount(cell_ids, minlength=n_cells).float().clamp_min(1.0)
                 inv_w = 1.0 / cell_counts[cell_ids]
-                w_rows.append(inv_w / inv_w.sum().clamp_min(1e-8))
+                inv_w_norm = inv_w / inv_w.sum().clamp_min(1e-8)
+                w_rows.append(inv_w_norm)
+                # Exact marginal category weighting for --slope-polish, balanced uniformly across present pose families per category
+                n_fams_per_cat = (
+                    (torch.bincount(cell_ids, minlength=n_cells).view(self.num_cats, self.num_families) > 0)
+                    .float()
+                    .sum(dim=1)
+                    .clamp_min(1.0)
+                )
+                sp_w = slope_cat_target_t[m_cats] / (n_fams_per_cat[m_cats] * cell_counts[cell_ids])
+                if float(sp_w.sum().item()) > 1e-8:
+                    sp_w_rows.append(sp_w / sp_w.sum().clamp_min(1e-8))
+                else:
+                    sp_w_rows.append(inv_w_norm)
             self.idx_table.append(rows)
             self.pool_cell_inv_w.append(w_rows)
+            self.slope_polish_pool_w.append(sp_w_rows)
 
         n = self.num_envs
         self.age = torch.zeros(n, dtype=torch.long, device=self.dev)
@@ -345,7 +418,7 @@ class V3HostStandupTask:
         self.ep_sp_sum = torch.zeros(n, dtype=torch.float32, device=self.dev)
         self.tier_stand_ema = torch.zeros(4, dtype=torch.float32, device=self.dev)
         self.tier_up85_ema = torch.zeros(4, dtype=torch.float32, device=self.dev)
-        self.cat_fam_ema = torch.full((len(V3_TERRAIN_CATEGORIES), self.num_families), 0.5, dtype=torch.float32, device=self.dev)
+        self.cat_fam_ema = torch.full((self.num_cats, self.num_families), 0.5, dtype=torch.float32, device=self.dev)
 
         self.prev_com = torch.zeros((n, 3), dtype=torch.float32, device=self.dev)
         self.com_vel = torch.zeros((n, 3), dtype=torch.float32, device=self.dev)
@@ -401,7 +474,11 @@ class V3HostStandupTask:
             return
         self.command[mask] = 0.0
         self.command[mask, TARGET_COM_HEIGHT_CMD_IDX] = STAND_COM_ABOVE_FLOOR_M
-        stand_f = self.in_stand_mode[mask].float()
+        stand_f = (
+            torch.zeros_like(self.in_stand_mode[mask], dtype=torch.float32)
+            if self.slope_polish
+            else self.in_stand_mode[mask].float()
+        )
         self.command[mask, STAND_MODE_IDX] = stand_f
         self.command[mask, STANDUP_MODE_IDX] = 1.0 - stand_f
 
@@ -506,7 +583,10 @@ class V3HostStandupTask:
                     continue
                 pool = self.idx_table[mid][tid]
                 base_w = self.pool_cell_inv_w[mid][tid]
-                if self.polish_mode and tid >= 2 and int(pool.numel()) > 1:
+                if self.slope_polish and int(pool.numel()) > 1:
+                    probs_p = self.slope_polish_pool_w[mid][tid]
+                    pick = torch.multinomial(probs_p, int(mt_mask.sum().item()), replacement=True, generator=self.rng)
+                elif self.polish_mode and tid >= 2 and int(pool.numel()) > 1:
                     probs_p = self.polish_sampling_probs(mid, tid)
                     pick = torch.multinomial(probs_p, int(mt_mask.sum().item()), replacement=True, generator=self.rng)
                 elif tid >= 2 and int(pool.numel()) > 1:
@@ -697,6 +777,10 @@ class V3HostStandupTask:
             & on_feet_only
             & (hb_max <= 2.0)
         )
+        q_j = w.qpos[:, self.qadr]
+        qd = w.qvel[:, self.vadr]
+        on_overhang = self.env_cat_id == self.overhang_cat_id
+        upper_unfold_ok = on_overhang | (q_j[:, :5].abs().amax(dim=1) <= 0.28)
         stand_tick_ok = (
             bilateral_clean
             & (up >= 0.90)
@@ -704,6 +788,8 @@ class V3HostStandupTask:
             & (v_root <= STAND_TICK_V_MAX_MPS)
             & (w_ang <= STAND_TICK_W_MAX_RPS)
         )
+        if not self.slope_polish:
+            stand_tick_ok = stand_tick_ok & upper_unfold_ok
         near_stand_ok = bilateral_clean & (up >= 0.88) & (com_h >= 0.24)
         self.stand_stable_ticks = torch.where(
             stand_tick_ok,
@@ -712,8 +798,6 @@ class V3HostStandupTask:
         )
 
         # All-18 joint ROM checks (100 Hz implicit kd keeps all 18 joints including beak stable)
-        q_j = w.qpos[:, self.qadr]
-        qd = w.qvel[:, self.vadr]
         ex_j = torch.maximum(self.hard_lo[None, :] - q_j, q_j - self.hard_hi[None, :])
         active_rom = torch.where(self.passive_free, ex_j, torch.zeros_like(ex_j)).amax(dim=1).clamp_min(0.0)
         jammed_lim = torch.where(self.passive_free, 0.001, self.init_excess + 0.002)
@@ -759,12 +843,12 @@ class V3HostStandupTask:
 
         if self.polish_mode:
             hb_fault_term = hb_cat_fault
-            rom_fault_term = rom_fault
-            sp_fault_term = sp_fault
+            rom_fault_term = rom_fault if self.terminate_on_rom_sp else torch.zeros_like(rom_fault)
+            sp_fault_term = sp_fault if self.terminate_on_rom_sp else torch.zeros_like(sp_fault)
         else:
-            hb_fault_term = hb_fault & (self.progress >= 0.25)
-            rom_fault_term = rom_fault & (self.progress >= 0.30)
-            sp_fault_term = sp_fault & (self.progress >= 0.30)
+            hb_fault_term = hb_cat_fault if self.use_dual_critic else (hb_fault & (self.progress >= 0.25))
+            rom_fault_term = (rom_fault & (self.progress >= 0.30)) if self.terminate_on_rom_sp else torch.zeros_like(rom_fault)
+            sp_fault_term = (sp_fault & (self.progress >= 0.30)) if self.terminate_on_rom_sp else torch.zeros_like(sp_fault)
 
         void_fault = (w.qpos[:, 2] < -0.55) | (floor_z < -0.50)
         stand_fall_fault = self.in_stand_mode & ((up < 0.82) | (com_h < 0.21))
@@ -791,7 +875,8 @@ class V3HostStandupTask:
 
         hb_clean_factor = torch.exp(-hb_max / (2.0 if self.polish_mode else 4.0))
         standing_zone = hb_safe & on_feet_only & (com_h >= 0.23)
-        stuck_on_floor = (self.age > 120) & (up < 0.65)
+        other_unload = torch.exp(-other_max / 18.0)
+        stuck_on_floor = (self.age > 120) & ((~on_feet_only) | (up < 0.80) | (com_h < 0.22))
         r_alive = torch.where(
             standing_zone,
             torch.full_like(hb_mean, 0.35),
@@ -817,6 +902,33 @@ class V3HostStandupTask:
         r_orient = 0.35 * early_roll * hb_safe.float() * ((up + 0.30) / 0.80).clamp(0.0, 1.0)
         r_roll_bonus = torch.where(newly_rolled_up, torch.full_like(up, 3.0), torch.zeros_like(up))
 
+        # Downhill / side roll shaping when supine (up < 0.20) so Goose rolls smoothly onto side/stomach
+        # before pushing up on slopes and steps (motion-gated so motionless floor-frozen poses earn 0.0).
+        scan_g = w.raw_height_scan.reshape(self.num_envs, V3_HEIGHT_SCAN_NX, V3_HEIGHT_SCAN_NY)
+        scan_v = (scan_g > -0.85).float()
+        left_h = (scan_g[:, 3:6, 6:9] * scan_v[:, 3:6, 6:9]).sum(dim=(1, 2)) / scan_v[:, 3:6, 6:9].sum(dim=(1, 2)).clamp_min(1.0)
+        right_h = (scan_g[:, 3:6, 2:5] * scan_v[:, 3:6, 2:5]).sum(dim=(1, 2)) / scan_v[:, 3:6, 2:5].sum(dim=(1, 2)).clamp_min(1.0)
+        lat_slope = (left_h - right_h).clamp(-0.35, 0.35)
+        roll_vel = w.qvel[:, 3]
+        has_lat_slope = lat_slope.abs() > 0.03
+        downhill_roll_term = torch.where(
+            has_lat_slope,
+            (roll_vel * torch.sign(lat_slope)).clamp(0.0, 2.5) / 2.5,
+            roll_vel.abs().clamp(0.0, 2.5) / 2.5,
+        )
+        side_align = (1.0 - up.abs()).clamp(0.0, 1.0)
+        supine_active = (~self.in_stand_mode) & (up < 0.20) & (hb_max < 4.0)
+        active_motion = (qd.abs().mean(dim=1) > 0.15) | (w.qvel[:, 3:6].abs().amax(dim=1) > 0.25)
+        r_supine_roll = torch.where(
+            supine_active & active_motion,
+            0.55 * side_align + 0.45 * downhill_roll_term,
+            torch.zeros_like(up),
+        )
+
+        # Anti-stagnation penalty: discourages passive frozen lying OR belly-sitting after 1.2 s (age > 60)
+        stagnant = (self.age > 60) & ((~on_feet_only) | (up < 0.80) | (com_h < 0.22)) & (qd.abs().mean(dim=1) < 0.45)
+        p_anti_stagnation = torch.where(stagnant, torch.full_like(up, 0.45), torch.zeros_like(up))
+
         foot_supp = torch.maximum(foot_norm_mean, foot_load_mean)
         both_loaded = (foot_supp.amin(dim=1) / 30.0).clamp(0.0, 1.0)
         any_loaded = 0.5 * ((foot_supp[:, 0] > 5.0).float() + (foot_supp[:, 1] > 5.0).float())
@@ -831,7 +943,6 @@ class V3HostStandupTask:
             torch.where(stuck_on_floor, torch.zeros_like(up), 0.50 * both_loaded * flat_slope * under_com),
         )
 
-        on_overhang = self.env_cat_id == self.overhang_cat_id
         target_com_h = torch.where(
             on_overhang,
             torch.full_like(com_h, OVERHANG_STAND_COM_ABOVE_FLOOR_M),
@@ -842,7 +953,7 @@ class V3HostStandupTask:
         r_height = hb_safe.float() * torch.where(
             on_feet_only,
             2.20 * h_norm + 1.20 * up_norm * (0.25 + 0.75 * h_norm),
-            torch.where(stuck_on_floor, torch.zeros_like(h_norm), 0.35 * h_norm),
+            torch.where(stuck_on_floor, torch.zeros_like(h_norm), 0.35 * h_norm + 0.45 * other_unload * h_norm),
         )
 
         dh_best = (com_h - self.best_com_h).clamp_min(0.0)
@@ -872,8 +983,22 @@ class V3HostStandupTask:
             self.stand_ref_q[None, :],
         )
         z_err = (root_h - target_root_h).abs()
-        q_leg_err = (q_j[:, 6:] - target_stand_q[:, 6:]).square().mean(dim=1)
+        q_leg_err_all = (q_j[:, 6:] - target_stand_q[:, 6:]).square().mean(dim=1)
+        if self.slope_polish:
+            on_steep_slope = (self.env_cat_id == self.slopes_multi_cat_id) | (self.env_cat_id == self.slope15_wide_cat_id)
+            q_leg_err_no_ankle = (
+                q_j.index_select(1, self.leg_non_ankle_idx) - target_stand_q.index_select(1, self.leg_non_ankle_idx)
+            ).square().mean(dim=1)
+            q_leg_err = torch.where(on_steep_slope, q_leg_err_no_ankle, q_leg_err_all)
+        else:
+            q_leg_err = q_leg_err_all
         q_upper_err = (q_j[:, :6] - target_stand_q[:, :6]).square().mean(dim=1)
+        q_upper_l1 = (q_j[:, :5] - target_stand_q[:, :5]).abs().mean(dim=1)
+        upper_neutral_factor = torch.where(
+            on_overhang,
+            torch.ones_like(q_upper_l1),
+            0.55 * torch.exp(-q_upper_l1 / 0.55) + 0.45 * torch.exp(-q_upper_err / 0.10),
+        )
         overhang_head_factor = torch.where(
             on_overhang,
             torch.exp(-((head_h_mean - 0.56).clamp_min(0.0) / 0.06).square()),
@@ -896,7 +1021,7 @@ class V3HostStandupTask:
             * (
                 1.50 * torch.exp(-(z_err / 0.025).square())
                 + 0.85 * torch.exp(-q_leg_err / 0.20)
-                + 0.65 * torch.exp(-q_upper_err / 0.10)
+                + 1.20 * upper_neutral_factor
             )
             * hb_clean_factor
             * overhang_head_factor
@@ -904,7 +1029,15 @@ class V3HostStandupTask:
         at_stand = hb_safe & (up >= 0.90) & (com_h >= 0.25) & bilateral_clean
         r_stand_lock = torch.where(
             at_stand,
-            4.00 * calm * still_gate * foot_balance * flat_slope * up_tight * torch.exp(-(z_err / 0.020).square()) * overhang_head_factor,
+            4.00
+            * calm
+            * still_gate
+            * foot_balance
+            * flat_slope
+            * up_tight
+            * torch.exp(-(z_err / 0.020).square())
+            * overhang_head_factor
+            * (0.25 + 0.75 * upper_neutral_factor),
             torch.zeros_like(calm),
         )
 
@@ -927,7 +1060,11 @@ class V3HostStandupTask:
             (w.raw_height_scan > -0.95) & (scan_world_z >= (floor_z[:, None] - 0.12))
         ).float().mean(dim=1)
         cliff_support_factor = 0.25 + 0.75 * valid_patch_frac.square()
-        r_cliff_support = torch.where(stuck_on_floor, torch.zeros_like(valid_patch_frac), 1.25 * valid_patch_frac)
+        r_cliff_support = torch.where(
+            on_feet_only & (com_h >= 0.20),
+            1.25 * valid_patch_frac,
+            torch.where(stuck_on_floor, torch.zeros_like(valid_patch_frac), 0.30 * valid_patch_frac * other_unload * h_norm),
+        )
 
         # Track episode ROM / SP cleanliness separately for kipup vs hold
         sp_step_viol = torch.where(sp_active_bad | sp_worsened, (-sp_min - 1e-6).clamp_min(0.0), torch.zeros_like(sp_min))
@@ -968,7 +1105,7 @@ class V3HostStandupTask:
         # provide only a tiny 0.20*calm entry bridge while stand_tick_ok counts up to STAND_STABLE_TICKS.
         r_clean_bonus = torch.where(
             at_stand & self.in_stand_mode,
-            r_clean_full * still_gate,
+            r_clean_full * still_gate * (0.35 + 0.65 * upper_neutral_factor),
             torch.zeros_like(up),
         )
         r_stand_entry_bridge = torch.where(
@@ -1050,31 +1187,104 @@ class V3HostStandupTask:
             UPRIGHT_JITTER_PENALTY_SCALE * (v_root - UPRIGHT_JITTER_V_FLOOR_MPS).clamp(0.0, 1.0),
             torch.zeros_like(v_root),
         )
+        # R3c/R3e --slope-polish: strong upright zero-velocity braking & hold reward on steep slopes
+        speed_xy_sq = w.qvel[:, :2].square().sum(dim=1)
+        if self.slope_polish:
+            r_slope_still = torch.where(
+                hb_safe & on_feet_only & (up >= 0.85) & (com_h >= 0.24),
+                3.0 * torch.exp(-(v_lin / 0.10).square()) * torch.exp(-(w_ang / 0.25).square()) * up_tight,
+                torch.zeros_like(up),
+            )
+            p_slope_vel_damp = torch.where(
+                up >= 0.72,
+                2.5 * speed_xy_sq.clamp_max(6.0) + 1.2 * (v_lin - 0.12).clamp(0.0, 2.5),
+                torch.zeros_like(up),
+            )
+        else:
+            r_slope_still = torch.zeros_like(up)
+            p_slope_vel_damp = torch.zeros_like(up)
         base_pos = (
             r_alive
             + r_hb_unload
             + r_head_protect
             + r_orient
+            + r_supine_roll
             + r_height
             + r_feet
             + r_tuck
             + r_cliff_support
             + r_stand_pose
             + r_stand_lock
+            + r_slope_still
             + r_stand_entry_bridge
             + r_clean_bonus
         )
-        dense_reward = (
-            base_pos * quality
+        fail_rew = torch.where(void_fault, torch.full_like(base_pos, VOID_FAULT_PENALTY), torch.zeros_like(base_pos))
+
+        # Dual-Critic reward decomposition:
+        #   rew_task: roll to prone/crouch, orient up_z, lift CoM, feet under CoM, stand tall, anti-stagnation (-0.45)
+        #   rew_reg:  soft ROM/SP hinge barriers, smooth actions, head/beak unload protection, quiet hold
+        non_stagnant = (~stagnant).float()
+        rew_task_raw = (
+            (r_alive + r_cliff_support) * non_stagnant
+            + r_supine_roll
+            + r_orient
+            + r_height
+            + r_feet
+            + r_tuck
+            + r_stand_pose
+            + r_stand_lock
+            + r_slope_still
+            + r_stand_entry_bridge
+            + r_roll_bonus
+            + r_progress
+            - p_anti_stagnation
+            - p_slope_vel_damp
+        )
+        rew_task = torch.where(healthy, rew_task_raw, fail_rew)
+
+        rom_hinge = (effective_rom - rom_tol).clamp_min(0.0)
+        sp_hinge = (-sp_min - max(0.0, -float(sp_tol))).clamp_min(0.0)
+        p_rom_barrier = (
+            6.0 * effective_rom.clamp_max(0.50)
+            + 18.0 * rom_hinge.clamp_max(0.35)
+            + 2.5 * pred_ex_sum.clamp_max(0.80)
+            + 0.25 * near_stop.sum(dim=1).clamp_max(6.0)
+        )
+        p_sp_barrier = 80.0 * sp_depth.clamp_max(0.05) + 120.0 * sp_hinge.clamp_max(0.05)
+        p_hb_barrier = 0.25 * (hb_max - 2.0).clamp_min(0.0).clamp_max(20.0)
+        p_smooth = 0.15 * delta.square().mean(dim=1) + 0.08 * delta2.square().mean(dim=1) + 0.35 * delta_over.clamp_max(4.0)
+        p_hw = (
+            1.0 * (w.thermal.float().amax(dim=1) - 0.78).clamp_min(0.0)
+            + 0.6 * ((power_max - 680.0).clamp_min(0.0) / 70.0)
+            + 0.8 * (1.0 - w.leg_guard_gain.float().amin(dim=1)).clamp_min(0.0)
+        )
+        r_reg_pos = (
+            r_hb_unload
+            + r_head_protect
             + r_unload_bonus
-            + r_roll_bonus * rise_safety
-            + r_progress * rise_safety
-            - p_upright_jitter
-            - 0.02 * delta.square().mean(dim=1)
-            - 0.01 * delta2.square().mean(dim=1)
-        ).clamp_min(0.0)
-        fail_rew = torch.where(void_fault, torch.full_like(dense_reward, VOID_FAULT_PENALTY), torch.zeros_like(dense_reward))
-        reward = torch.where(healthy, dense_reward, fail_rew)
+            + 0.40 * r_clean_bonus
+            + torch.where(self.in_stand_mode & at_stand, 1.20 * calm * smooth_factor, torch.zeros_like(calm))
+        )
+        rew_reg_raw = r_reg_pos - p_rom_barrier - p_sp_barrier - p_hb_barrier - p_smooth - p_hw - p_upright_jitter
+        rew_reg_kipup = rew_reg_raw.clamp_min(-1.25)
+        rew_reg_eff = torch.where(self.in_stand_mode, rew_reg_raw, rew_reg_kipup)
+        rew_reg = torch.where(healthy, rew_reg_eff, torch.zeros_like(rew_reg_raw))
+
+        if self.use_dual_critic:
+            reward = rew_task + self.dual_critic_reg_weight * rew_reg
+        else:
+            dense_reward = (
+                base_pos * quality
+                + r_unload_bonus
+                + r_roll_bonus * rise_safety
+                + r_progress * rise_safety
+                - p_upright_jitter
+                - p_slope_vel_damp
+                - 0.02 * delta.square().mean(dim=1)
+                - 0.01 * delta2.square().mean(dim=1)
+            ).clamp_min(0.0)
+            reward = torch.where(healthy, dense_reward, fail_rew)
 
         # Update history, mode switching & command BEFORE terminal observation snapshot
         self.history = torch.cat((self.history[:, 1:], self._frame()[:, None]), dim=1)
@@ -1122,7 +1332,7 @@ class V3HostStandupTask:
             gate_target = 0.35 + 0.35 * g2
         if g1 > 0.65 and g2 > 0.60:
             gate_target = 0.70 + 0.30 * g3
-        target_level = max(gate_target, min(1.0, 0.85 * self.progress))
+        target_level = max(gate_target, min(0.35, 0.45 * self.progress))
         if target_level > self.curr_level:
             self.curr_level = min(target_level, self.curr_level + 0.002)
 
@@ -1134,13 +1344,13 @@ class V3HostStandupTask:
             ).float()
             ep_mining_score = (0.70 * ep_func_ok.float() + 0.30 * ep_strict_ok)[t23_done]
             flat_idx = self.env_cat_id[t23_done] * self.num_families + self.env_fam_id[t23_done]
-            n_cells = len(V3_TERRAIN_CATEGORIES) * self.num_families
+            n_cells = self.num_cats * self.num_families
             counts = torch.zeros(n_cells, dtype=torch.float32, device=self.dev)
             sums = torch.zeros(n_cells, dtype=torch.float32, device=self.dev)
             counts.scatter_add_(0, flat_idx, torch.ones_like(ep_mining_score))
             sums.scatter_add_(0, flat_idx, ep_mining_score)
-            c_mat = counts.view(len(V3_TERRAIN_CATEGORIES), self.num_families)
-            s_mat = sums.view(len(V3_TERRAIN_CATEGORIES), self.num_families)
+            c_mat = counts.view(self.num_cats, self.num_families)
+            s_mat = sums.view(self.num_cats, self.num_families)
             valid_cell = c_mat >= 1.0
             cell_mean = torch.where(valid_cell, s_mat / c_mat.clamp_min(1.0), self.cat_fam_ema)
             self.cat_fam_ema = torch.where(
@@ -1171,6 +1381,9 @@ class V3HostStandupTask:
 
         stats: dict[str, torch.Tensor] = {
             "primary_metric_mean": primary_progress,
+            "rew_task": rew_task,
+            "rew_reg": rew_reg,
+            "stagnant_rate_mean": stagnant.float(),
             "com_above_floor_mean": com_h,
             "xy_drift_mean": xy_drift,
             "xy_drift_max": xy_drift.max(),
@@ -1208,7 +1421,7 @@ class V3HostStandupTask:
             "timeouts": timeout.sum(),
             "curriculum_level_mean": torch.full_like(com_h, self.curr_level),
         }
-        for c_idx, cat in enumerate(V3_TERRAIN_CATEGORIES):
+        for c_idx, cat in enumerate(self.category_names):
             cm = self.env_cat_id == c_idx
             if bool(cm.any()):
                 stats[f"tile_{cat}_stand_mean"] = (stand_ok_now & cm).float().sum() / cm.float().sum().clamp_min(1.0) * self.num_envs

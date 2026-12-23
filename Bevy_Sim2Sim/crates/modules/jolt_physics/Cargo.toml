@@ -1,0 +1,12 @@
+[package]
+name = "jolt_physics_minigame"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+common_minigame.workspace = true
+robot_minigame.workspace = true
+serde.workspace = true
+thiserror.workspace = true

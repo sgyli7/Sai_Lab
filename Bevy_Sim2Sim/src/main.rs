@@ -1,5 +1,7 @@
 //! Game startup and CLI assembly; optional verification remains in dev_tools.
 
+mod goose_app;
+
 use std::{
     path::PathBuf,
     process::ExitCode,
@@ -24,6 +26,18 @@ struct Arguments {
     g1_config: Option<PathBuf>,
     g1_ticks: Option<u32>,
     view: StationView,
+    variant: Option<String>,
+    topology: Option<String>,
+    auto_exit_s: Option<f32>,
+    screenshot: Option<PathBuf>,
+    record_dir: Option<PathBuf>,
+    record_fps: Option<f32>,
+    no_gpu_grains: bool,
+    demo_earthworks: bool,
+    demo_recovery: bool,
+    demo_course: Option<String>,
+    locomotion_onnx: Option<PathBuf>,
+    standup_onnx: Option<PathBuf>,
 }
 
 fn main() -> ExitCode {
@@ -86,6 +100,53 @@ fn run() -> Result<(), String> {
         return Err("G1 diagnostic options require an explicit G1 development scene".into());
     }
     let robot = arguments.robot.as_deref().unwrap_or("none");
+    if robot == "goose" {
+        if arguments.headless || arguments.verify || arguments.capture.is_some() || arguments.frames.is_some() {
+            return Err("goose interactive mode does not accept --headless/--verify/--capture/--frames (use --auto-exit-s / --screenshot)".into());
+        }
+        let scene = match arguments.scene.as_deref().unwrap_or("jolt_playground") {
+            "jolt_playground" => goose_app::GooseSceneKind::JoltPlayground,
+            "windpass_earthworks" => goose_app::GooseSceneKind::WindpassEarthworks,
+            other => return Err(format!("unknown goose scene '{other}' (expected jolt_playground or windpass_earthworks)")),
+        };
+        let variant = match arguments.variant.as_deref().unwrap_or("light") {
+            "light" => robot_minigame::goose::GooseVariant::Light,
+            "heavy" => robot_minigame::goose::GooseVariant::Heavy,
+            other => return Err(format!("unknown --variant '{other}' (expected light or heavy)")),
+        };
+        let topology = match arguments.topology.as_deref().unwrap_or("nested") {
+            "nested" => jolt_physics_minigame::PhysicsTopology::NestedMultiRate,
+            "single" => jolt_physics_minigame::PhysicsTopology::SingleWorld,
+            other => return Err(format!("unknown --topology '{other}' (expected nested or single)")),
+        };
+        let demo_course = match arguments.demo_course.as_deref() {
+            None => None,
+            Some("ramp") => Some(goose_app::DemoCourseMode::Ramp),
+            Some("stairs") => Some(goose_app::DemoCourseMode::Stairs),
+            Some("gaps") => Some(goose_app::DemoCourseMode::Gaps),
+            Some("sprint_brake") => Some(goose_app::DemoCourseMode::SprintBrake),
+            Some(other) => {
+                return Err(format!(
+                    "unknown --demo-course '{other}' (expected ramp, stairs, gaps, or sprint_brake)"
+                ));
+            }
+        };
+        return goose_app::run_goose_app(goose_app::GooseAppConfig {
+            scene,
+            variant,
+            topology,
+            gpu_grains: !arguments.no_gpu_grains,
+            demo_earthworks: arguments.demo_earthworks,
+            demo_recovery: arguments.demo_recovery,
+            demo_course,
+            locomotion_onnx: arguments.locomotion_onnx,
+            standup_onnx: arguments.standup_onnx,
+            auto_exit_s: arguments.auto_exit_s,
+            screenshot: arguments.screenshot,
+            record_dir: arguments.record_dir,
+            record_fps: arguments.record_fps.unwrap_or(15.0),
+        });
+    }
     if robot != "none" {
         return Err(format!(
             "real robot mode '{robot}' has no qualified body/policy integration yet; foundation verification cannot substitute for it"
@@ -404,7 +465,17 @@ fn parse_arguments(args: impl Iterator<Item = String>) -> Result<Option<Argument
                 println!(
                     "Bevy_Sim2Sim foundation and station preview\n\
                      --scene NAME    foundation, science_station_preview, g1_camera_diagnostic, g1_static_visual_grasp_diagnostic, g1_static_visual_transfer_diagnostic, g1_static_visual_transfer_auxiliary_diagnostic, g1_static_visual_transfer_placement_diagnostic, g1_static_memory_place_diagnostic, g1_static_memory_place_observe_diagnostic, g1_static_unheld_regrasp_diagnostic, g1_static_pregrasp_diagnostic, g1_static_observed_grasp_diagnostic, g1_static_observed_place_diagnostic, g1_task_lab, g1_mobile_wait_grasp_diagnostic, g1_mobile_continuous_release_diagnostic, g1_mobile_carry_diagnostic, g1_station_mobile_carry_diagnostic, g1_station_mobile_release_diagnostic, g1_mobile_assist_diagnostic g1_mobile_scan_diagnostic g1_mobile_target_view_diagnostic, g1_mobile_target_approach_diagnostic or g1_mobile_target_raise_view_diagnostic or g1_mobile_target_memory_view_diagnostic or g1_mobile_target_restored_view_diagnostic or g1_mobile_auxiliary_view_diagnostic or g1_mobile_auxiliary_approach_diagnostic or g1_mobile_auxiliary_release_diagnostic\n\
-                     --robot NAME    none, or g1 for the explicit unqualified camera diagnostic\n\
+                     --robot NAME    none, g1 (diagnostic), or goose (unified Bevy 0.20 + Jolt 5.6 world)\n\
+                     --variant NAME  light or heavy (for --robot goose)\n\
+                     --topology NAME nested (50/200 Hz) or single (for --robot goose)\n\
+                     --gpu-grains    enable M3 wgpu 30 GPU XPBD loose grains (default ON for goose)\n\
+                     --no-gpu-grains disable GPU grains (fall back to M2 CPU berm heave)\n\
+                     --demo-earthworks run scripted 6 s bulldozer trench + GPU clods + Goose walk showcase\n\
+                     --demo-recovery   run scripted 12.5 s walk -> Shift+X knockdown -> autonomous recovery showcase\n\
+                     --auto-exit-s S exit unified goose window after S seconds\n\
+                     --screenshot P  save PNG screenshot from unified goose window\n\
+                     --record-dir P  save PNG frame sequence from unified goose window\n\
+                     --record-fps F  frame capture rate for --record-dir (default 15.0)\n\
                      --headless      run without a window\n\
                      --verify        scoped foundation check (requires dev_tools feature)\n\
                      --output PATH   verification or G1 diagnostic directory\n\
@@ -452,6 +523,35 @@ fn parse_arguments(args: impl Iterator<Item = String>) -> Result<Option<Argument
                     "follow" => StationView::Follow,
                     value => return Err(format!("unknown station view '{value}'")),
                 };
+            }
+            "--variant" => options.variant = Some(value()?),
+            "--topology" => options.topology = Some(value()?),
+            "--gpu-grains" => options.no_gpu_grains = false,
+            "--no-gpu-grains" => options.no_gpu_grains = true,
+            "--demo-earthworks" => options.demo_earthworks = true,
+            "--demo-recovery" => options.demo_recovery = true,
+            "--demo-course" => options.demo_course = Some(value()?),
+            "--locomotion-onnx" => options.locomotion_onnx = Some(value()?.into()),
+            "--standup-onnx" => options.standup_onnx = Some(value()?.into()),
+            "--auto-exit-s" => {
+                let s = value()?
+                    .parse::<f32>()
+                    .map_err(|_| "--auto-exit-s needs a positive finite number")?;
+                if !s.is_finite() || s <= 0.0 {
+                    return Err("--auto-exit-s must be positive and finite".into());
+                }
+                options.auto_exit_s = Some(s);
+            }
+            "--screenshot" => options.screenshot = Some(value()?.into()),
+            "--record-dir" => options.record_dir = Some(value()?.into()),
+            "--record-fps" => {
+                let fps = value()?
+                    .parse::<f32>()
+                    .map_err(|_| "--record-fps needs a positive finite number")?;
+                if !fps.is_finite() || fps <= 0.0 {
+                    return Err("--record-fps must be positive and finite".into());
+                }
+                options.record_fps = Some(fps);
             }
             value => return Err(format!("unknown argument '{value}'")),
         }
@@ -1348,5 +1448,56 @@ mod tests {
         ] {
             assert!(parse_arguments(args.map(str::to_owned).into_iter()).is_err());
         }
+    }
+
+    #[test]
+    fn goose_cli_defaults_gpu_grains_on_and_accepts_opt_out() {
+        let def = super::parse_arguments(
+            ["--robot", "goose", "--scene", "jolt_playground"]
+                .into_iter()
+                .map(String::from),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(!def.no_gpu_grains, "GPU grains must default ON for --robot goose");
+
+        let on = super::parse_arguments(
+            [
+                "--robot",
+                "goose",
+                "--scene",
+                "windpass_earthworks",
+                "--gpu-grains",
+                "--variant",
+                "heavy",
+                "--topology",
+                "single",
+            ]
+            .into_iter()
+            .map(String::from),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(!on.no_gpu_grains);
+        assert_eq!(on.variant.as_deref(), Some("heavy"));
+        assert_eq!(on.topology.as_deref(), Some("single"));
+
+        let off = super::parse_arguments(
+            [
+                "--robot",
+                "goose",
+                "--scene",
+                "jolt_playground",
+                "--no-gpu-grains",
+                "--demo-earthworks",
+            ]
+            .into_iter()
+            .map(String::from),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(off.no_gpu_grains);
+        assert!(off.demo_earthworks);
+        assert!(!def.demo_earthworks);
     }
 }

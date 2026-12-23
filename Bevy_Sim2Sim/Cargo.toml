@@ -6,6 +6,9 @@ members = [
     "crates/modules/simulation",
     "crates/modules/rendering",
     "crates/modules/task",
+    "crates/modules/jolt_physics",
+    "crates/modules/soil_sim",
+    "crates/modules/soil_gpu",
     "crates/dev_tools",
 ]
 resolver = "3"
@@ -17,16 +20,16 @@ rust-version = "1.98"
 license = "Apache-2.0"
 
 [workspace.dependencies]
-bevy = { version = "=0.19.1", default-features = false, features = [
+bevy = { version = "=0.20.1", default-features = false, features = [
     "std", "async_executor", "multi_threaded", "bevy_asset", "bevy_log",
     "bevy_window", "bevy_winit", "bevy_camera", "bevy_color", "bevy_image",
     "bevy_mesh", "bevy_light", "bevy_pbr", "bevy_render", "bevy_shader",
-    "bevy_core_pipeline", "bevy_gizmos", "bevy_gizmos_render", "png", "x11",
+    "bevy_core_pipeline", "bevy_gizmos", "bevy_gizmos_render", "png",
     "tonemapping_luts", "reflect_auto_register", "zstd_rust",
 ] }
-bevy_ecs = "=0.19.1"
+bevy_ecs = "=0.20.1"
 rapier3d = "=0.35.3"
-ort = { version = "=2.0.0-rc.13", default-features = false, features = ["std", "load-dynamic", "api-28"] }
+ort = { version = "=2.0.0-rc.13", default-features = false, features = ["std", "load-dynamic", "api-26"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
@@ -37,6 +40,9 @@ robot_minigame = { path = "crates/modules/robot" }
 simulation_minigame = { path = "crates/modules/simulation" }
 rendering_minigame = { path = "crates/modules/rendering" }
 task_minigame = { path = "crates/modules/task" }
+jolt_physics_minigame = { path = "crates/modules/jolt_physics" }
+soil_sim_minigame = { path = "crates/modules/soil_sim" }
+soil_gpu_minigame = { path = "crates/modules/soil_gpu" }
 dev_tools_minigame = { path = "crates/dev_tools" }
 
 [package]
@@ -58,13 +64,23 @@ robot_minigame.workspace = true
 simulation_minigame.workspace = true
 rendering_minigame.workspace = true
 task_minigame = { workspace = true, features = ["ui"] }
+jolt_physics_minigame.workspace = true
+soil_sim_minigame.workspace = true
+soil_gpu_minigame.workspace = true
 dev_tools_minigame = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+bevy = { workspace = true, features = ["x11"] }
 
 [patch.crates-io]
 rapier3d = { path = "third_party/rapier3d" }
 
 [profile.dev]
 opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = 0
 
 [profile.release]
 codegen-units = 1

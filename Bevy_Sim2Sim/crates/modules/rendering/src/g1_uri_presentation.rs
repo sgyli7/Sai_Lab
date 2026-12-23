@@ -46,7 +46,7 @@ struct UriEnamel {
 
 impl MaterialExtension for UriEnamel {
     fn fragment_shader() -> ShaderRef {
-        "game/shaders/g1_uri_enamel.wgsl".into()
+        "game/shaders/g1_uri_enamel.wesl".into()
     }
 }
 

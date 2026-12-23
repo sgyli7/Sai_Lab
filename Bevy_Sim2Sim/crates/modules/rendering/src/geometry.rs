@@ -570,6 +570,27 @@ pub(crate) fn validate_surface_graphics(
     Ok(())
 }
 
+fn matches_manifest_text_sha256(bytes: &[u8], expected: &str) -> bool {
+    if format!("{:x}", Sha256::digest(bytes)) == expected {
+        return true;
+    }
+    if bytes.windows(2).any(|w| w == b"\r\n") {
+        let mut lf = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            if i + 1 < bytes.len() && bytes[i] == b'\r' && bytes[i + 1] == b'\n' {
+                lf.push(b'\n');
+                i += 2;
+            } else {
+                lf.push(bytes[i]);
+                i += 1;
+            }
+        }
+        return format!("{:x}", Sha256::digest(&lf)) == expected;
+    }
+    false
+}
+
 /// Read the shipped source-derived geometry. Missing, corrupt, or incompatible data fails.
 pub fn load_station_geometry(asset_root: &Path) -> Result<StationGeometry, String> {
     let manifest_path = asset_root.join("game/dynamic_assets/game_data/science_station.ron");
@@ -583,7 +604,7 @@ pub fn load_station_geometry(asset_root: &Path) -> Result<StationGeometry, Strin
     let layout_path = asset_root.join("game/dynamic_assets/game_data/science_station_layout.ron");
     let layout_bytes =
         fs::read(&layout_path).map_err(|e| format!("{}: {e}", layout_path.display()))?;
-    if format!("{:x}", Sha256::digest(&layout_bytes)) != manifest.layout_sha256 {
+    if !matches_manifest_text_sha256(&layout_bytes, &manifest.layout_sha256) {
         return Err("Station layout does not match its manifest SHA256".into());
     }
     let layout: StationLayout =
@@ -1276,7 +1297,10 @@ mod tests {
         fs::create_dir_all(&models).unwrap();
         fs::copy(manifest, data.join("science_station.ron")).unwrap();
         fs::copy(layout, data.join("science_station_layout.ron")).unwrap();
+        #[cfg(unix)]
         std::os::unix::fs::symlink(glb, models.join("science_station.glb")).unwrap();
+        #[cfg(not(unix))]
+        fs::copy(glb, models.join("science_station.glb")).unwrap();
         root
     }
 

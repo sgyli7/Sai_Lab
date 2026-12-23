@@ -831,9 +831,10 @@ fn map_capture(mut pending: ResMut<PendingMap>, port: Res<G1CameraPort>) {
         stamp.readback_completed_at_unix_ms = unix_ms();
         let rgb = match result {
             Ok(()) => {
-                let bytes = mapped.slice(..).get_mapped_range();
-                let result = unpack_rgb(&bytes, EGO_WIDTH, EGO_HEIGHT);
-                drop(bytes);
+                let result = match mapped.slice(..).get_mapped_range() {
+                    Ok(bytes) => unpack_rgb(&bytes, EGO_WIDTH, EGO_HEIGHT),
+                    Err(error) => Err(format!("GPU camera mapped range failed: {error}")),
+                };
                 mapped.unmap();
                 result
             }

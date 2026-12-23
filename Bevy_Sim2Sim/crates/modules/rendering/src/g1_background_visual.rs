@@ -129,7 +129,7 @@ pub(crate) struct BackgroundAlbedo {
 
 impl MaterialExtension for BackgroundAlbedo {
     fn fragment_shader() -> ShaderRef {
-        "game/shaders/g1_background_albedo.wgsl".into()
+        "game/shaders/g1_background_albedo.wesl".into()
     }
 }
 

@@ -22,6 +22,7 @@ live_render_profile = ["rendering_preview", "dep:libc"]
 [dependencies]
 common_minigame.workspace = true
 robot_minigame.workspace = true
+jolt_physics_minigame.workspace = true
 simulation_minigame.workspace = true
 task_minigame.workspace = true
 rendering_minigame = { workspace = true, optional = true }

@@ -1,0 +1,98 @@
+{
+  "schema": "goose-v03r3-v3-colab-pack-v1",
+  "worker": "v3_r3e_slope15",
+  "tier": "T4",
+  "stop_all_sessions": false,
+  "all_jobs_ok": true,
+  "timed_out": false,
+  "elapsed_s": 7315.61,
+  "hardware": {
+    "gpu_name": "Tesla T4",
+    "gpu_mem_total_mb": 15360.0,
+    "gpu_mem_free_mb": 14913.0,
+    "gpu_mem_used_mb": 0.0,
+    "cpu_count": 2,
+    "ram_total_mb": 12975.0,
+    "ram_avail_mb": 12022.0
+  },
+  "bootstrap": {
+    "arch": "x86_64",
+    "python": "3.12.3",
+    "cuda_available": true,
+    "gpu_name": "Tesla T4",
+    "gpu_count": 1,
+    "torch": "2.9.1+cu128",
+    "mujoco": "3.15.0",
+    "mujoco_warp": "3.15.0",
+    "warp": "1.15.0",
+    "rsl_rl_lib": "5.0.1",
+    "onnx": "1.24.0",
+    "onnxruntime": "1.32.0"
+  },
+  "effective_max_concurrent": 2,
+  "telemetry": {
+    "samples": 174,
+    "gpu_name": "Tesla T4",
+    "mem_total_mb": 15360.0,
+    "peak_mem_used_mb": 13851.0,
+    "peak_mem_used_gb": 13.53,
+    "mean_mem_used_mb": 13059.6,
+    "peak_gpu_util_pct": 100.0,
+    "mean_gpu_util_pct": 88.5
+  },
+  "jobs": {
+    "standup_v3_r3e_s17": {
+      "name": "standup_v3_r3e_s17",
+      "status": "ok",
+      "remote_rc": 0,
+      "slot": 0,
+      "elapsed_s": 6900.3,
+      "output_dir": "/home/sai/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v3/standup/standup_v3_r3e_s17",
+      "mirror_output_dir": "/mnt/s/Works/Sai_Labs/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v3/standup/standup_v3_r3e_s17",
+      "mirrored_files": 31,
+      "checkpoints_downloaded": true,
+      "checkpoint_warning": null
+    },
+    "standup_v3_r3e_s42": {
+      "name": "standup_v3_r3e_s42",
+      "status": "ok",
+      "remote_rc": 0,
+      "slot": 1,
+      "elapsed_s": 6951.42,
+      "output_dir": "/home/sai/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v3/standup/standup_v3_r3e_s42",
+      "mirror_output_dir": "/mnt/s/Works/Sai_Labs/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v3/standup/standup_v3_r3e_s42",
+      "mirrored_files": 31,
+      "checkpoints_downloaded": true,
+      "checkpoint_warning": null
+    }
+  },
+  "stop": {
+    "stopped": true,
+    "sessions_after_stop": {
+      "count": 0,
+      "sessions": [],
+      "parsed": [],
+      "raw": "[colab] No active sessions found on server."
+    },
+    "usage_before": {
+      "balance_cu": 2419.63,
+      "usage_rate_cu_hr": 0.0,
+      "active_assignments": 0,
+      "raw": "Current balance: 2419.63 compute units\nUsage rate: 0.00/hr\nActive assignments: 0"
+    },
+    "usage_after": {
+      "balance_cu": 2417.02,
+      "usage_rate_cu_hr": 0.0,
+      "active_assignments": 0,
+      "raw": "Current balance: 2417.02 compute units\nUsage rate: 0.00/hr\nActive assignments: 0"
+    },
+    "cu_spent": 2.6100000000001273
+  },
+  "post_sessions": {
+    "count": 0,
+    "sessions": [],
+    "parsed": [],
+    "raw": "[colab] No active sessions found on server."
+  },
+  "balance_cu": 2417.02
+}

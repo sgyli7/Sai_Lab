@@ -2,7 +2,7 @@
   "schema": "goose-v03r3-v3-policy-v1",
   "abi_version": 3,
   "actor": "standup_v3.onnx",
-  "actor_sha256": "d75b665f0f5e62e638b31e170cb2d5b25f16d7dd4351ecca59e18b8e8f56a339",
+  "actor_sha256": "c262c118d6b0318f4a17e213963ea59593a3fa747e2b11fb9a3c71be7f581bac",
   "actor_period_s": 0.02,
   "physical_period_s": 0.01,
   "substeps": 2,
@@ -250,28 +250,34 @@
     ]
   },
   "ort_parity_max_abs_rad": {
-    "batch_1": 3.5390257835388184e-08,
-    "batch_8": 1.1920928955078125e-07,
-    "batch_96": 1.7881393432617188e-07,
-    "overall": 1.7881393432617188e-07
+    "batch_1": 8.940696716308594e-08,
+    "batch_8": 2.384185791015625e-07,
+    "batch_96": 2.384185791015625e-07,
+    "overall": 2.384185791015625e-07
   },
   "quiet_beak_verified": true,
   "metadata": {
     "stage": "polish",
-    "num_envs": 3072,
-    "episode_s": 12.0,
+    "slope_polish": true,
+    "slope15_wide": true,
+    "arch": "foothold_conv2d",
+    "use_dual_critic": true,
+    "dual_critic_reg_weight": 0.35,
+    "fixture_variant": "r3e",
+    "num_envs": 4096,
+    "episode_s": 14.0,
     "action_gain": 0.28,
     "max_pull_force_n": 0.0,
-    "fixtures": "/content/v3_in/host_v3_s11/standup_fixtures_v3_s11.npz",
-    "blind_dropout_prob": 0.3,
+    "fixtures": "/tmp/standup_fixtures_r3e.npz",
+    "blind_dropout_prob": 0.15,
     "height_noise_std_m": 0.01,
     "patch_mask_prob": 0.15,
     "actor_scan_init_scale": null,
-    "actor_scan_weight_decay": 0.0001,
+    "actor_scan_weight_decay": 0.0,
     "freeze_actor_extero": false,
     "use_symmetry": true,
     "skill": "standup",
-    "checkpoint": "/content/v3_out/host_v3_s11/best_resume.pt",
-    "checkpoint_update": 820
+    "checkpoint": "standup_v3_r3e_s42/checkpoints/actor_u0240.onnx",
+    "checkpoint_update": 240
   }
 }

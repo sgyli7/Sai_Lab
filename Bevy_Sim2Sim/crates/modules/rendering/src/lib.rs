@@ -10,6 +10,12 @@ pub mod g1_task_visual;
 pub mod g1_uri_presentation;
 pub mod g1_visual;
 pub mod geometry;
+pub mod goose_visual;
+pub use goose_visual::{
+    GOOSE_BODY_COUNT, GOOSE_BODY_NAMES, GOOSE_LIGHT_ROBOT_XML_REL, GooseBodyRoot, GooseBodySpec,
+    GooseDebugOverlay, GoosePalette, GoosePartRole, GooseVisualFrame, GooseVisualMesh,
+    GooseVisualModel, GooseVisualPlugin,
+};
 mod material;
 mod render_health;
 pub use render_health::{
@@ -18,6 +24,14 @@ pub use render_health::{
 };
 pub mod robot_mesh;
 pub mod robot_visual;
+pub mod soil_visual;
+pub use soil_visual::{
+    BulldozerVisualPose, CargoVisualEntry, CargoVisualFrame, CargoVisualKind,
+    DEFAULT_GRAIN_GPU_CAPACITY, GrainVisualInstance, GrainVisualState, Pose3dYup,
+    SoilAndVehiclesVisualPlugin, TERRAIN_CHUNK_VERTEX_COUNT, TERRAIN_CHUNK_VERTS_PER_SIDE,
+    TERRAIN_CHUNKS_PER_SIDE, TerrainChunkEntity, TerrainChunkUpdate, TerrainVisualGrid,
+    TruckVisualPose, VehicleVisualFrame,
+};
 mod signage;
 pub use signage::StationLabelBakeStatus;
 mod site_graphics;

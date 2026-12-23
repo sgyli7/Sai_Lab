@@ -48,10 +48,29 @@ from ..abi import (
 from ..locomotion.task import (
     DISCRETE_OBSTACLE_CATS,
     DIRECTIONAL_LANE_CATS,
+    LOCO_CAT_TO_LANE as RUN_CAT_TO_LANE,
+    MID_OBSTACLE_SPAWN_SPECS as LOCO_MID_OBSTACLE_SPAWN_SPECS,
+    SOLE_FOOTPRINT_LOCAL_XYZ,
     TILE_SAFE_BOUNDS as LOCO_TILE_SAFE_BOUNDS,
     TILE_SPAWN_SPECS as LOCO_TILE_SPAWN_SPECS,
+    _graded_sublane_probs,
 )
-from ..terrain_arena import FLOOR_Z_BASE, V3_TERRAIN_CATEGORIES, compute_sole_toe_heel_clearance
+from ..terrain_arena import (
+    FLOOR_Z_BASE,
+    V3_GRADED_TRAINING_TILES,
+    V3_TERRAIN_CATEGORIES,
+    compute_sole_toe_heel_clearance,
+)
+
+# 4-Lane Parallel Independent Curriculum tuned for 1.85 Hz dynamic running (with R3 graded progressive tiles)
+RUN_LANE_PROBS: tuple[float, float, float, float] = (0.35, 0.25, 0.20, 0.20)
+RUN_BRAKE_POLISH_LANE_PROBS: tuple[float, float, float, float] = (0.45, 0.18, 0.19, 0.18)
+RUN_LANE_CATEGORIES: tuple[tuple[str, ...], ...] = (
+    ("flat_micro", "open_rough_flat", "friction_compliance", "sensor_actuator_dr"),
+    ("slopes_graded", "slopes_multi"),
+    ("stairs_graded", "curbs_dropoffs", "stairs_varied"),
+    ("gaps_graded", "gaps_trenches", "rough_cobbles"),
+)
 
 RUN_PHASE_HZ: float = 1.85
 RUN_ACTION_GAIN: float = 0.60
@@ -73,6 +92,7 @@ RUN_VAULT_BAD_PENALTY: float = 5.50
 RUN_SLIP_DIP_WEIGHT: float = 2.00
 RUN_GAIT_EVENT_PEN_MAX: float = 7.50
 RUN_FAIL_PENALTY: float = -45.0
+RUN_PARALLEL_FAIL_PENALTY: float = -18.0
 RUN_COURSE_COMPLETED_BONUS: float = 30.0
 RUN_KINETIC_BRAKE_FRAC: float = 0.30
 RUN_DECEL_SPEED_THRESH_MPS: float = 0.15
@@ -153,6 +173,8 @@ RUN_MID_OBSTACLE_SPAWN_SPECS: dict[str, tuple[tuple[float, float, float, float, 
         (0.48, 0.46, FLOOR_Z_BASE + 0.095, 0.0, 0.60, 0.04),
         (0.48, -0.46, FLOOR_Z_BASE + 0.095, 0.0, 0.60, 0.04),
     ),
+    "stairs_varied": LOCO_MID_OBSTACLE_SPAWN_SPECS["stairs_varied"],
+    "stepping_stones_beams": LOCO_MID_OBSTACLE_SPAWN_SPECS["stepping_stones_beams"],
 }
 
 
@@ -305,6 +327,8 @@ def run_symmetry_augment(
     if obs is not None:
         if isinstance(obs, TensorDict):
             data: dict[str, Tensor] = {"actor": mirror_run_actor_obs(obs["actor"])}
+            if "teacher_actor" in obs.keys():
+                data["teacher_actor"] = mirror_run_actor_obs(obs["teacher_actor"])
             if "privileged" in obs.keys():
                 data["privileged"] = mirror_run_privileged_obs(obs["privileged"])
             mirror_td = TensorDict(data, batch_size=obs.batch_size, device=obs.device)
@@ -357,6 +381,11 @@ class V3RunTaskConfig:
 
     # Normal-vs-rough softening factor (applied ONLY on genuinely rough non-stalled ground)
     rough_balance_soft_scale: float = 0.40
+    # Track B.3: 4-lane parallel independent curriculum from Update 0 + clean teacher obs for DAgger
+    parallel_lanes: bool = False
+    include_teacher_obs: bool = False
+    init_lane_levels: tuple[float, float, float, float] | None = None
+    brake_polish: bool = False
 
     def __post_init__(self) -> None:
         if not 1.8 <= float(self.phase_hz) <= 2.2:
@@ -368,6 +397,8 @@ class V3RunTaskConfig:
             raise ValueError(f"Episode mode fractions must sum to 1.0, got {total}")
         if int(self.min_flight_substeps) < 2:
             raise ValueError(f"min_flight_substeps must be >= 2 (20 ms at 100 Hz), got {self.min_flight_substeps}")
+        if self.init_lane_levels is not None and len(self.init_lane_levels) != 4:
+            raise ValueError(f"init_lane_levels must have length 4, got {len(self.init_lane_levels)}")
 
 
 class V3RunTask:
@@ -388,6 +419,21 @@ class V3RunTask:
         self.phase_hz = float(self.cfg.phase_hz)
         self.curr_level = min(1.0, max(0.0, float(self.cfg.init_curr_level)))
         self.progress = 0.0
+        self.fail_penalty: float = (
+            float(self.cfg.fail_penalty)
+            if ((not bool(self.cfg.parallel_lanes)) or float(self.cfg.fail_penalty) != RUN_FAIL_PENALTY)
+            else RUN_PARALLEL_FAIL_PENALTY
+        )
+        self.obstacle_fail_penalty: float = (
+            -35.0
+            if (bool(self.cfg.parallel_lanes) and float(self.cfg.fail_penalty) == RUN_FAIL_PENALTY)
+            else self.fail_penalty
+        )
+        self.course_completed_bonus: float = (
+            60.0
+            if (bool(self.cfg.parallel_lanes) and float(self.cfg.course_completed_bonus) == RUN_COURSE_COMPLETED_BONUS)
+            else float(self.cfg.course_completed_bonus)
+        )
         self.rng = torch.Generator(device=self.dev).manual_seed(int(self.cfg.seed))
 
         spec = world.spec
@@ -429,21 +475,40 @@ class V3RunTask:
         )
         self.weight = masses_t * GRAVITY_MPS2
 
-        # Active arena tiles mapped cleanly to V3_TERRAIN_CATEGORIES or single/custom tile layouts
+        # Active arena tiles mapped cleanly to V3_TERRAIN_CATEGORIES (+ optional open_rough_flat & R3 graded tiles)
         tile_names = [t.tile_id for t in world.layout.tiles]
         if categories is not None:
             self.active_categories: tuple[str, ...] = tuple(categories)
         elif all(c in tile_names for c in V3_TERRAIN_CATEGORIES):
-            self.active_categories = tuple(V3_TERRAIN_CATEGORIES)
+            extra_cats: list[str] = []
+            if "open_rough_flat" in tile_names:
+                extra_cats.append("open_rough_flat")
+            if bool(self.cfg.parallel_lanes):
+                for gc in V3_GRADED_TRAINING_TILES:
+                    if gc in tile_names:
+                        extra_cats.append(gc)
+            self.active_categories = tuple(V3_TERRAIN_CATEGORIES) + tuple(extra_cats)
         else:
             self.active_categories = tuple(tile_names)
 
         n_cats = len(self.active_categories)
+        self.sole_local_pts = torch.tensor(SOLE_FOOTPRINT_LOCAL_XYZ, dtype=torch.float32, device=self.dev)
         self.cat_to_world_tile = torch.tensor(
             [tile_names.index(c) if c in tile_names else 0 for c in self.active_categories],
             dtype=torch.long,
             device=self.dev,
         )
+        self.cat_to_lane = torch.tensor(
+            [int(RUN_CAT_TO_LANE.get(c, 0)) for c in self.active_categories],
+            dtype=torch.long,
+            device=self.dev,
+        )
+        self.lane_cat_indices: list[list[int]] = []
+        for lane_cats in RUN_LANE_CATEGORIES:
+            ids = [self.active_categories.index(c) for c in lane_cats if c in self.active_categories]
+            if not ids:
+                ids = [0]
+            self.lane_cat_indices.append(ids)
         self.cat_center_xy = torch.tensor(
             [
                 world.layout.tile_by_id[c].center_xy if c in world.layout.tile_by_id else (0.0, 0.0)
@@ -482,10 +547,18 @@ class V3RunTask:
             device=self.dev,
         )
         self.is_rough_cat = torch.tensor(
-            [c in ("rough_cobbles", "slopes_multi") for c in self.active_categories],
+            [c in ("rough_cobbles", "slopes_multi", "slopes_graded") for c in self.active_categories],
             dtype=torch.bool,
             device=self.dev,
         )
+        self.slopes_multi_cat_idx = self.active_categories.index("slopes_multi") if "slopes_multi" in self.active_categories else -1
+        self.slopes_graded_cat_idx = self.active_categories.index("slopes_graded") if "slopes_graded" in self.active_categories else -1
+        self.stairs_varied_cat_idx = self.active_categories.index("stairs_varied") if "stairs_varied" in self.active_categories else -1
+        self.stairs_graded_cat_idx = self.active_categories.index("stairs_graded") if "stairs_graded" in self.active_categories else -1
+        self.curbs_dropoffs_cat_idx = self.active_categories.index("curbs_dropoffs") if "curbs_dropoffs" in self.active_categories else -1
+        self.gaps_graded_cat_idx = self.active_categories.index("gaps_graded") if "gaps_graded" in self.active_categories else -1
+        self.gaps_trenches_cat_idx = self.active_categories.index("gaps_trenches") if "gaps_trenches" in self.active_categories else -1
+        self.rough_cobbles_cat_idx = self.active_categories.index("rough_cobbles") if "rough_cobbles" in self.active_categories else -1
         self.is_perturb_cat = torch.tensor(
             [c == "dynamic_perturb" for c in self.active_categories],
             dtype=torch.bool,
@@ -506,9 +579,17 @@ class V3RunTask:
         self.rough_surv_ema: float = 0.0
         self.rough_comp_ema: float = 0.0
         self.rough_done_seen: bool = False
+        _canon_fallback = {
+            "open_rough_flat": "flat_micro",
+            "slopes_graded": "slopes_multi",
+            "stairs_graded": "stairs_varied",
+            "gaps_graded": "gaps_trenches",
+        }
         self.cat_to_canonical_idx = torch.tensor(
             [
-                V3_TERRAIN_CATEGORIES.index(c) if c in V3_TERRAIN_CATEGORIES else 0
+                V3_TERRAIN_CATEGORIES.index(c)
+                if c in V3_TERRAIN_CATEGORIES
+                else V3_TERRAIN_CATEGORIES.index(_canon_fallback.get(c, "flat_micro"))
                 for c in self.active_categories
             ],
             dtype=torch.long,
@@ -519,6 +600,26 @@ class V3RunTask:
         n = self.num_envs
         self.age = torch.zeros(n, dtype=torch.long, device=self.dev)
         self.env_cat_id = torch.zeros(n, dtype=torch.long, device=self.dev)
+        self.env_lane_id = torch.zeros(n, dtype=torch.long, device=self.dev)
+        self.lane_ema = torch.zeros(4, dtype=torch.float32, device=self.dev)
+        if self.cfg.init_lane_levels is not None:
+            self.lane_level = torch.tensor(
+                [min(1.0, max(0.0, float(x))) for x in self.cfg.init_lane_levels],
+                dtype=torch.float32,
+                device=self.dev,
+            )
+            if bool(self.cfg.parallel_lanes):
+                self.curr_level = float(self.lane_level.mean().item())
+        else:
+            self.lane_level = torch.full((4,), float(self.curr_level), dtype=torch.float32, device=self.dev)
+        self.shallow_gap_depth = torch.full((n,), -1.0, dtype=torch.float32, device=self.dev)
+        self.lane_ep_dur_ema = torch.full(
+            (4,), float(self.episode_ticks) * V3_POLICY_DT, dtype=torch.float32, device=self.dev
+        )
+        self.lane_ep_done_count = torch.zeros(4, dtype=torch.long, device=self.dev)
+        self.last_dz_dx = torch.zeros(n, dtype=torch.float32, device=self.dev)
+        self.last_ahead_max_z = torch.zeros(n, dtype=torch.float32, device=self.dev)
+        self.last_sole_affordance = torch.ones((n, 2), dtype=torch.float32, device=self.dev)
         self.episode_mode = torch.zeros(n, dtype=torch.long, device=self.dev)
         self.seg_stage = torch.zeros(n, dtype=torch.long, device=self.dev)
         self.seg_elapsed = torch.zeros(n, dtype=torch.long, device=self.dev)
@@ -544,6 +645,8 @@ class V3RunTask:
         self.prev_target = self.center.expand(n, -1).clone()
 
         self.prev_com = torch.zeros((n, 3), dtype=torch.float32, device=self.dev)
+        self.init_com_z = torch.zeros(n, dtype=torch.float32, device=self.dev)
+        self.prev_floor_z = torch.full((n,), FLOOR_Z_BASE, dtype=torch.float32, device=self.dev)
         self.inst_vel_course = torch.zeros((n, 2), dtype=torch.float32, device=self.dev)
         self.ema_vel_course = torch.zeros((n, 2), dtype=torch.float32, device=self.dev)
         self.inst_vel_body = torch.zeros((n, 3), dtype=torch.float32, device=self.dev)
@@ -610,6 +713,15 @@ class V3RunTask:
             return self.world.sensor_dr.env_blind
         return torch.zeros(self.num_envs, dtype=torch.bool, device=self.dev)
 
+    def _apply_shallow_gap_dr(self, scan: Tensor, extero_valid: Tensor) -> Tensor:
+        """Clamp deep void rays (<-0.85 m) to sampled shallow-trench depth U[-0.65, -0.40] for perceptive gap envs."""
+        active = (self.shallow_gap_depth > -0.85) & (extero_valid[:, 0] > 0.5)
+        if not bool(active.any()):
+            return scan
+        d_col = self.shallow_gap_depth[:, None].expand_as(scan)
+        clamped = torch.where(scan < -0.85, d_col, scan)
+        return torch.where(active[:, None], clamped, scan)
+
     def _local_ground_and_foot_state(self) -> tuple[Tensor, Tensor, Tensor, Tensor]:
         """Compute torso ground Z, exact toe/heel sole clearance above local floor, and ahead step/gap."""
         w = self.world
@@ -662,8 +774,49 @@ class V3RunTask:
             self.last_foot_void.copy_(foot_void)
 
         ahead = grid[:, 5:11, 2:9]
-        ahead_step = (ahead.amax(dim=(1, 2)) - rel_ground).clamp(0.0, 0.35)
+        ahead_max_rel = ahead.amax(dim=(1, 2))
+        ahead_step = (ahead_max_rel - rel_ground).clamp(0.0, 0.35)
         ahead_gap = (rel_ground - ahead.amin(dim=(1, 2))).clamp(0.0, 1.0)
+        self.last_ahead_max_z.copy_(w.qpos[:, 2] + ahead_max_rel)
+
+        # Longitudinal slope dz/dx along center strip y in [-0.20, +0.20] (j=3..7)
+        p_back = grid[:, 2:5, 3:8].reshape(self.num_envs, 15)
+        p_front = grid[:, 5:8, 3:8].reshape(self.num_envs, 15)
+        p_far = grid[:, 7:10, 3:8].reshape(self.num_envs, 15)
+        vb, vf, vr = p_back > -0.90, p_front > -0.90, p_far > -0.90
+        nb, nf, nr = vb.float().sum(dim=1), vf.float().sum(dim=1), vr.float().sum(dim=1)
+        zb = torch.where(vb, p_back, torch.zeros_like(p_back)).sum(dim=1) / nb.clamp_min(1.0)
+        zf = torch.where(vf, p_front, torch.zeros_like(p_front)).sum(dim=1) / nf.clamp_min(1.0)
+        zr = torch.where(vr, p_far, torch.zeros_like(p_far)).sum(dim=1) / nr.clamp_min(1.0)
+        dz_local = torch.where((nb >= 3.0) & (nf >= 3.0), (zf - zb) / 0.30, torch.zeros_like(floor_z))
+        dz_ahead = torch.where((nf >= 3.0) & (nr >= 3.0), (zr - zf) / 0.20, torch.zeros_like(floor_z))
+        self.last_dz_dx.copy_(torch.where(dz_local.abs() >= dz_ahead.abs(), dz_local, dz_ahead).clamp(-0.8, 0.8))
+
+        # SOLE 6-point flat foothold affordance for tread / far-gap-lip landings
+        fwd_s = w.torso_rot[:, :2, 0]
+        fwd_s = fwd_s / torch.linalg.norm(fwd_s, dim=-1, keepdim=True).clamp_min(1e-6)
+        if hasattr(w, "foot_body_pos") and hasattr(w, "foot_rot"):
+            pts_w = w.foot_body_pos[:, :, None, :] + torch.einsum("nfij,kj->nfki", w.foot_rot, self.sole_local_pts)
+        else:
+            lx_p = self.sole_local_pts[:, 0]
+            ly_p = self.sole_local_pts[:, 1]
+            wx_off = fwd_s[:, None, None, 0] * lx_p[None, None, :] - fwd_s[:, None, None, 1] * ly_p[None, None, :]
+            wy_off = fwd_s[:, None, None, 1] * lx_p[None, None, :] + fwd_s[:, None, None, 0] * ly_p[None, None, :]
+            pts_w = w.foot_pos[:, :, None, :] + torch.stack((wx_off, wy_off, torch.zeros_like(wx_off)), dim=-1)
+        d_xy = pts_w[..., :2] - w.qpos[:, None, None, :2]
+        pfx = d_xy[..., 0] * fwd_s[:, None, None, 0] + d_xy[..., 1] * fwd_s[:, None, None, 1]
+        pfy = -d_xy[..., 0] * fwd_s[:, None, None, 1] + d_xy[..., 1] * fwd_s[:, None, None, 0]
+        pix = torch.round((pfx - V3_HEIGHT_SCAN_X_MIN) / V3_HEIGHT_SCAN_STEP_M).long().clamp(0, V3_HEIGHT_SCAN_NX - 1)
+        piy = torch.round((pfy - V3_HEIGHT_SCAN_Y_MIN) / V3_HEIGHT_SCAN_STEP_M).long().clamp(0, V3_HEIGHT_SCAN_NY - 1)
+        e_idx = torch.arange(self.num_envs, device=self.dev)[:, None, None].expand(-1, 2, 6)
+        pt_scan = grid[e_idx, pix, piy]
+        pt_valid = pt_scan > -0.90
+        valid_frac = pt_valid.float().mean(dim=-1)
+        pt_hi = torch.where(pt_valid, pt_scan, torch.full_like(pt_scan, -1e3)).amax(dim=-1)
+        pt_lo = torch.where(pt_valid, pt_scan, torch.full_like(pt_scan, 1e3)).amin(dim=-1)
+        flat_span = torch.where(pt_valid.any(dim=-1), (pt_hi - pt_lo).clamp(0.0, 0.50), torch.full_like(valid_frac, 0.50))
+        self.last_sole_affordance.copy_((valid_frac * torch.exp(-(flat_span / 0.045) ** 2)).clamp(0.0, 1.0))
+
         return floor_z, foot_clear, ahead_step, ahead_gap
 
     def _write_foot_stumble_wrenches(self, force_lr_xy: Tensor) -> None:
@@ -782,7 +935,7 @@ class V3RunTask:
         is_walk = is_m1 & (stage == 0)
 
         run_spd, run_bucket = self._sample_run_speed(m)
-        kb_spd = 0.35 + 0.60 * draw[:, 4]
+        kb_spd = (0.55 + 0.45 * draw[:, 4]) if bool(self.cfg.brake_polish) else (0.35 + 0.60 * draw[:, 4])
         kb_bucket = torch.where(
             kb_spd >= 0.85,
             5,
@@ -792,8 +945,24 @@ class V3RunTask:
         run_bucket = torch.where(is_m3, kb_bucket, run_bucket)
         cat_sel = self.env_cat_id[indices]
         is_disc = self.is_discrete_cat[cat_sel]
-        # Slightly moderate top speed on stairs/gaps/curbs so dynamic aerial/brisk traversal stays safe
-        run_spd = torch.where(is_disc, run_spd.clamp_max(0.80), run_spd)
+        if bool(self.cfg.parallel_lanes):
+            lane_sel = self.env_lane_id[indices]
+            lane_lv = self.lane_level[lane_sel]
+            # Per-lane top speed scaling: full max on Lane 0; Lane 2 (stairs) starts at 0.72 m/s (-> 0.92 m/s)
+            # so real sprint/jog stairs (0.60-0.85 m/s) are never OOD; Lanes 1/3 scale 0.40 -> 0.85 m/s.
+            lane_cap = torch.where(
+                lane_sel == 0,
+                torch.full_like(run_spd, float(self.cfg.max_speed_m_s)),
+                torch.where(
+                    lane_sel == 2,
+                    0.72 + 0.20 * lane_lv,
+                    0.40 + 0.45 * lane_lv,
+                ),
+            )
+            run_spd = torch.minimum(run_spd, lane_cap)
+        else:
+            # Slightly moderate top speed on stairs/gaps/curbs so dynamic aerial/brisk traversal stays safe
+            run_spd = torch.where(is_disc, run_spd.clamp_max(0.80), run_spd)
         vx = torch.where(is_stop, 0.0, torch.where(is_walk, 0.40, run_spd))
         bucket = torch.where(is_stop, 0, torch.where(is_walk, 1, run_bucket))
 
@@ -808,8 +977,13 @@ class V3RunTask:
         self.yaw_pulse_ticks[indices] = ((0.8 + 0.6 * draw[:, 2]) / V3_POLICY_DT).round().long()
 
         walk_dur = 1.2 + 0.8 * draw[:, 3]
-        kb_dur = 1.40 + 0.70 * draw[:, 3]
-        run_dur = torch.where(is_m3, kb_dur, torch.where(is_m2, 8.0 + 4.0 * draw[:, 3], 2.5 + 2.5 * draw[:, 3]))
+        if bool(self.cfg.brake_polish):
+            kb_dur = 1.20 + 0.90 * draw[:, 3]
+            m0_dur = 1.20 + 1.00 * draw[:, 3]
+        else:
+            kb_dur = 1.40 + 0.70 * draw[:, 3]
+            m0_dur = 2.5 + 2.5 * draw[:, 3]
+        run_dur = torch.where(is_m3, kb_dur, torch.where(is_m2, 8.0 + 4.0 * draw[:, 3], m0_dur))
         dur_s = torch.where(is_stop, float(self.cfg.stop_hold_s), torch.where(is_walk, walk_dur, run_dur))
         self.seg_ticks_left[indices] = (dur_s / V3_POLICY_DT).round().long()
 
@@ -916,7 +1090,11 @@ class V3RunTask:
         else:
             wrench_xy = torch.zeros((self.num_envs, 2), dtype=torch.float32, device=self.dev)
 
-        lvl_col = torch.full((self.num_envs, 1), self.curr_level, dtype=torch.float32, device=self.dev)
+        lvl_col = (
+            self.lane_level[self.env_lane_id].unsqueeze(-1)
+            if bool(self.cfg.parallel_lanes)
+            else torch.full((self.num_envs, 1), self.curr_level, dtype=torch.float32, device=self.dev)
+        )
         rough_col = self.last_rough_balance_mask.float()[:, None]
         tile_oh = torch.nn.functional.one_hot(
             self.cat_to_canonical_idx[self.env_cat_id].clamp(0, len(V3_TERRAIN_CATEGORIES) - 1),
@@ -957,7 +1135,111 @@ class V3RunTask:
                 dim=-1,
             )
         )
-        return TensorDict({"actor": self.actor_obs(), "privileged": priv}, batch_size=[self.num_envs])
+        td_data: dict[str, Tensor] = {"actor": self.actor_obs(), "privileged": priv}
+        if bool(self.cfg.include_teacher_obs):
+            td_data["teacher_actor"] = _finite(
+                make_v3_observation(
+                    self.history,
+                    self.command,
+                    extero_valid=torch.ones_like(self.extero_valid),
+                    height_scan=w.raw_height_scan,
+                )
+            )
+        return TensorDict(td_data, batch_size=[self.num_envs])
+
+    def _run_category_sampling_probs(self) -> Tensor:
+        if bool(self.cfg.parallel_lanes):
+            probs = torch.zeros(len(self.active_categories), dtype=torch.float32, device=self.dev)
+            lane_probs = RUN_BRAKE_POLISH_LANE_PROBS if bool(self.cfg.brake_polish) else RUN_LANE_PROBS
+            for li, lane_w in enumerate(lane_probs):
+                ids = self.lane_cat_indices[li]
+                if li == 0 and bool(self.cfg.brake_polish):
+                    # Prioritize long-runway open_rough_flat + flat_micro so sprint->STOP_BRAKE episodes never clip tile bounds
+                    l0_map = {
+                        "open_rough_flat": 0.60,
+                        "flat_micro": 0.20,
+                        "friction_compliance": 0.10,
+                        "sensor_actuator_dr": 0.10,
+                    }
+                    raw_w = [float(l0_map.get(self.active_categories[cid], 0.10)) for cid in ids]
+                    s_w = sum(raw_w)
+                    for cid, rw in zip(ids, raw_w, strict=True):
+                        probs[cid] += float(lane_w) * (rw / max(1e-6, s_w))
+                elif li == 1 and self.slopes_graded_cat_idx >= 0 and self.slopes_graded_cat_idx in ids:
+                    lv1 = float(self.lane_level[1].item())
+                    canon_ids = [cid for cid in ids if cid != self.slopes_graded_cat_idx]
+                    if lv1 < 0.50 or not canon_ids:
+                        probs[self.slopes_graded_cat_idx] += float(lane_w)
+                    else:
+                        w_canon = 0.15 + 0.45 * ((lv1 - 0.50) / 0.50)
+                        probs[self.slopes_graded_cat_idx] += float(lane_w) * (1.0 - w_canon)
+                        for cid in canon_ids:
+                            probs[cid] += float(lane_w) * (w_canon / len(canon_ids))
+                elif li == 2 and self.stairs_graded_cat_idx >= 0 and self.stairs_graded_cat_idx in ids:
+                    lv2 = float(self.lane_level[2].item())
+                    canon_ids = [cid for cid in ids if cid != self.stairs_graded_cat_idx]
+                    if lv2 < 0.50 or not canon_ids:
+                        probs[self.stairs_graded_cat_idx] += float(lane_w)
+                    else:
+                        w_canon = 0.15 + 0.45 * ((lv2 - 0.50) / 0.50)
+                        probs[self.stairs_graded_cat_idx] += float(lane_w) * (1.0 - w_canon)
+                        raw_w = [
+                            (0.55 - 0.10 * lv2) if self.active_categories[cid] == "curbs_dropoffs" else (0.45 + 0.10 * lv2)
+                            for cid in canon_ids
+                        ]
+                        s_w = sum(raw_w)
+                        for cid, rw in zip(canon_ids, raw_w, strict=True):
+                            probs[cid] += float(lane_w) * w_canon * (rw / s_w)
+                elif li == 3 and self.gaps_graded_cat_idx >= 0 and self.gaps_graded_cat_idx in ids:
+                    lv3 = float(self.lane_level[3].item())
+                    canon_ids = [cid for cid in ids if cid != self.gaps_graded_cat_idx]
+                    if lv3 < 0.50 or not canon_ids:
+                        probs[self.gaps_graded_cat_idx] += float(lane_w)
+                    else:
+                        w_canon = 0.15 + 0.45 * ((lv3 - 0.50) / 0.50)
+                        probs[self.gaps_graded_cat_idx] += float(lane_w) * (1.0 - w_canon)
+                        raw_w = []
+                        for cid in canon_ids:
+                            cname = self.active_categories[cid]
+                            if cname == "rough_cobbles":
+                                raw_w.append(0.60 - 0.15 * lv3)
+                            elif cname == "gaps_trenches":
+                                raw_w.append(0.40 + 0.15 * lv3)
+                            else:
+                                raw_w.append(0.05)
+                        s_w = sum(raw_w)
+                        for cid, rw in zip(canon_ids, raw_w, strict=True):
+                            probs[cid] += float(lane_w) * w_canon * (rw / s_w)
+                elif li == 3:
+                    lv3 = float(self.lane_level[3].item())
+                    raw_w = []
+                    for cid in ids:
+                        cname = self.active_categories[cid]
+                        if cname == "rough_cobbles":
+                            raw_w.append(0.60 - 0.15 * lv3)
+                        elif cname == "gaps_trenches":
+                            raw_w.append(0.40 + 0.15 * lv3)
+                        else:
+                            raw_w.append(0.05)
+                    s_w = sum(raw_w)
+                    for cid, rw in zip(ids, raw_w, strict=True):
+                        probs[cid] += float(lane_w) * (rw / s_w)
+                elif li == 2 and len(ids) == 2:
+                    lv2 = float(self.lane_level[2].item())
+                    for cid in ids:
+                        cname = self.active_categories[cid]
+                        w_sub = (0.55 - 0.10 * lv2) if cname == "curbs_dropoffs" else (0.45 + 0.10 * lv2)
+                        probs[cid] += float(lane_w) * w_sub
+                else:
+                    per_c = float(lane_w) / max(1, len(ids))
+                    for cid in ids:
+                        probs[cid] += per_c
+            return probs / probs.sum().clamp_min(1e-6)
+        return torch.tensor(
+            _run_curriculum_cat_weights(self.curr_level, self.active_categories),
+            dtype=torch.float32,
+            device=self.dev,
+        )
 
     @torch.no_grad()
     def reset(self, mask: Tensor, *, stagger_phase: bool = False) -> None:
@@ -968,11 +1250,7 @@ class V3RunTask:
         m = int(idx.numel())
         draw = torch.rand((m, 8), dtype=torch.float32, device=self.dev, generator=self.rng)
 
-        cat_probs = torch.tensor(
-            _run_curriculum_cat_weights(self.curr_level, self.active_categories),
-            dtype=torch.float32,
-            device=self.dev,
-        )
+        cat_probs = self._run_category_sampling_probs()
         cat_sel = torch.multinomial(cat_probs, m, replacement=True, generator=self.rng)
 
         m0 = self.cfg.direct_stand_frac
@@ -983,6 +1261,16 @@ class V3RunTask:
             0,
             torch.where(draw[:, 0] < m1, 1, torch.where(draw[:, 0] < m2, 2, 3)),
         )
+        if bool(self.cfg.brake_polish):
+            # 75% of Lane 0 episodes run sprint -> mode="stand" STOP_BRAKE (45% kinetic_brake + 30% direct_stand)
+            is_lane0_rst = self.cat_to_lane[cat_sel] == 0
+            u_bp = draw[:, 6]
+            bp_mode = torch.where(
+                u_bp < 0.45,
+                3,
+                torch.where(u_bp < 0.75, 0, torch.where(u_bp < 0.90, 1, 2)),
+            )
+            ep_mode = torch.where(is_lane0_rst, bp_mode, ep_mode)
         self.episode_mode[idx] = ep_mode
         # Eliminate start_stop stand-farming: 0% of episodes start in STOP_BRAKE (earned ONLY after running!)
         start_stop = torch.zeros_like(ep_mode, dtype=torch.bool)
@@ -990,6 +1278,7 @@ class V3RunTask:
         masses_sel = self.env_mass_id[idx]
         use_flex = (draw[:, 2] < 0.65) | start_stop
         q_new = torch.where(use_flex[:, None], self.flex_qpos_by_mass[masses_sel], self.stand_qpos.expand(m, -1)).clone()
+        base_z_sel = q_new[:, 2].clone()
         v_new = torch.zeros((m, self.world.qvel.shape[1]), dtype=torch.float32, device=self.dev)
         yaws = torch.zeros(m, dtype=torch.float32, device=self.dev)
         side_off = torch.zeros(m, dtype=torch.float32, device=self.dev)
@@ -1000,15 +1289,88 @@ class V3RunTask:
             if k == 0:
                 continue
             sp = self.cat_spawns[ci]
-            pick = torch.randint(0, sp.shape[0], (k,), device=self.dev, generator=self.rng)
-            rows = sp[pick]
             mid_sp = self.cat_mid_spawns[ci]
-            if mid_sp is not None and float(self.cfg.mid_obstacle_spawn_prob) > 0.0:
-                use_mid = torch.rand(k, device=self.dev, generator=self.rng) < float(self.cfg.mid_obstacle_spawn_prob)
-                mid_pick = torch.randint(0, mid_sp.shape[0], (k,), device=self.dev, generator=self.rng)
-                rows = torch.where(use_mid[:, None], mid_sp[mid_pick], rows)
+            cname = self.active_categories[ci]
+            is_graded_ci = cname in V3_GRADED_TRAINING_TILES
+            if bool(self.cfg.parallel_lanes):
+                lv_lane = float(self.lane_level[int(self.cat_to_lane[ci].item())].item())
+                # Strictly zero mid-obstacle spawns when lv_lane < 0.25, ramping 0.15 -> 0.45 above 0.25
+                mid_prob = 0.0 if lv_lane < 0.25 else (0.15 + 0.30 * ((lv_lane - 0.25) / 0.75))
+                if is_graded_ci:
+                    sub_p = torch.tensor(_graded_sublane_probs(lv_lane), dtype=torch.float32, device=self.dev)
+                    pick = torch.multinomial(sub_p, k, replacement=True, generator=self.rng)
+                    rows = sp[pick]
+                    if cname == "gaps_graded":
+                        # 50% long-approach U[-0.95, -0.45] + 50% close U[-0.35, -0.16] on extended [-1.50, 0.00] apron
+                        rows = rows.clone()
+                        u_app = torch.rand(k, device=self.dev, generator=self.rng)
+                        u_lx = torch.rand(k, device=self.dev, generator=self.rng)
+                        rows[:, 0] = torch.where(u_app < 0.50, -0.95 + 0.50 * u_lx, -0.35 + 0.19 * u_lx)
+                        rows[:, 5] = 0.03
+                elif cname == "gaps_trenches":
+                    max_sp = 1 if lv_lane < 0.35 else (2 if lv_lane < 0.70 else sp.shape[0])
+                    pick = torch.randint(0, min(max_sp, sp.shape[0]), (k,), device=self.dev, generator=self.rng)
+                    rows = sp[pick].clone()
+                    entry0 = pick == 0
+                    u_app = torch.rand(k, device=self.dev, generator=self.rng)
+                    u_lx = torch.rand(k, device=self.dev, generator=self.rng)
+                    entry0_lx = torch.where(u_app < 0.50, -0.65 + 0.25 * u_lx, -0.35 + 0.19 * u_lx)
+                    rows[:, 0] = torch.where(entry0, entry0_lx, rows[:, 0])
+                    rows[:, 5] = torch.where(entry0, torch.full_like(rows[:, 5], 0.03), rows[:, 5])
+                    if mid_sp is not None and mid_prob > 0.0:
+                        max_msp = 1 if lv_lane < 0.35 else (2 if lv_lane < 0.70 else mid_sp.shape[0])
+                        use_mid = torch.rand(k, device=self.dev, generator=self.rng) < mid_prob
+                        mid_pick = torch.randint(0, min(max_msp, mid_sp.shape[0]), (k,), device=self.dev, generator=self.rng)
+                        rows = torch.where(use_mid[:, None], mid_sp[mid_pick], rows)
+                elif cname in ("stairs_varied", "curbs_dropoffs"):
+                    max_sp = 1 if lv_lane < 0.45 else sp.shape[0]
+                    pick = torch.randint(0, min(max_sp, sp.shape[0]), (k,), device=self.dev, generator=self.rng)
+                    rows = sp[pick].clone()
+                    entry0 = pick == 0
+                    lx_close = -0.12 if cname == "stairs_varied" else -0.10
+                    rows[:, 0] = torch.where(entry0, torch.full_like(rows[:, 0], lx_close), rows[:, 0])
+                    rows[:, 5] = torch.where(entry0, torch.full_like(rows[:, 5], 0.04), rows[:, 5])
+                    if mid_sp is not None and mid_prob > 0.0:
+                        max_msp = 2 if lv_lane < 0.40 else mid_sp.shape[0]
+                        use_mid = torch.rand(k, device=self.dev, generator=self.rng) < mid_prob
+                        mid_pick = torch.randint(0, min(max_msp, mid_sp.shape[0]), (k,), device=self.dev, generator=self.rng)
+                        rows = torch.where(use_mid[:, None], mid_sp[mid_pick], rows)
+                elif cname == "slopes_multi":
+                    pick = torch.randint(0, sp.shape[0], (k,), device=self.dev, generator=self.rng)
+                    rows = sp[pick].clone()
+                    entry0 = pick == 0
+                    rows[:, 0] = torch.where(entry0, torch.full_like(rows[:, 0], -0.12), rows[:, 0])
+                    rows[:, 5] = torch.where(entry0, torch.full_like(rows[:, 5], 0.04), rows[:, 5])
+                    if mid_sp is not None and mid_prob > 0.0:
+                        max_msp = 2 if lv_lane < 0.35 else mid_sp.shape[0]
+                        use_mid = torch.rand(k, device=self.dev, generator=self.rng) < mid_prob
+                        mid_pick = torch.randint(0, min(max_msp, mid_sp.shape[0]), (k,), device=self.dev, generator=self.rng)
+                        rows = torch.where(use_mid[:, None], mid_sp[mid_pick], rows)
+                else:
+                    pick = torch.randint(0, sp.shape[0], (k,), device=self.dev, generator=self.rng)
+                    rows = sp[pick]
+                    if cname == "flat_micro" and bool(self.cfg.brake_polish):
+                        # Align flat_micro spawns along +X from -0.55 m (2.70 m straight runway) for full STOP_BRAKE settle
+                        rows = rows.clone()
+                        rows[:, 0] = -0.55
+                        rows[:, 1] = 0.0
+                        rows[:, 3] = 0.0
+                        rows[:, 4] = 0.15
+                        rows[:, 5] = 0.08
+                    if mid_sp is not None and float(self.cfg.mid_obstacle_spawn_prob) > 0.0 and mid_prob > 0.0:
+                        use_mid = torch.rand(k, device=self.dev, generator=self.rng) < mid_prob
+                        mid_pick = torch.randint(0, mid_sp.shape[0], (k,), device=self.dev, generator=self.rng)
+                        rows = torch.where(use_mid[:, None], mid_sp[mid_pick], rows)
+            else:
+                pick = torch.randint(0, sp.shape[0], (k,), device=self.dev, generator=self.rng)
+                rows = sp[pick]
+                if mid_sp is not None and float(self.cfg.mid_obstacle_spawn_prob) > 0.0:
+                    use_mid = torch.rand(k, device=self.dev, generator=self.rng) < float(self.cfg.mid_obstacle_spawn_prob)
+                    mid_pick = torch.randint(0, mid_sp.shape[0], (k,), device=self.dev, generator=self.rng)
+                    rows = torch.where(use_mid[:, None], mid_sp[mid_pick], rows)
             jx = (2.0 * torch.rand(k, device=self.dev, generator=self.rng) - 1.0) * rows[:, 5]
-            jy = (2.0 * torch.rand(k, device=self.dev, generator=self.rng) - 1.0) * rows[:, 5]
+            jy_scale = 0.5 * rows[:, 5] if is_graded_ci else rows[:, 5]
+            jy = (2.0 * torch.rand(k, device=self.dev, generator=self.rng) - 1.0) * jy_scale
             jyaw = (2.0 * torch.rand(k, device=self.dev, generator=self.rng) - 1.0) * rows[:, 4]
             cx, cy = self.cat_center_xy[ci, 0], self.cat_center_xy[ci, 1]
             q_new[cm, 0] = cx + rows[:, 0] + jx
@@ -1036,6 +1398,7 @@ class V3RunTask:
 
         self.age[idx] = 0
         self.env_cat_id[idx] = cat_sel
+        self.env_lane_id[idx] = self.cat_to_lane[cat_sel]
         self.lane_target_yaw[idx] = yaws
         self.lane_side_offset[idx] = side_off
         self.spawn_xy[idx] = _finite(self.world.torso_com[idx, :2])
@@ -1055,6 +1418,8 @@ class V3RunTask:
         self.previous[idx] = self.actions.encode(init_tgt)
 
         self.prev_com[idx] = _finite(self.world.torso_com[idx])
+        self.init_com_z[idx] = _finite(self.world.torso_com[idx, 2])
+        self.prev_floor_z[idx] = q_new[:, 2] - base_z_sel
         init_vc = torch.stack((v_kick, torch.zeros_like(v_kick)), dim=1)
         self.inst_vel_course[idx] = init_vc
         self.ema_vel_course[idx] = init_vc
@@ -1101,9 +1466,18 @@ class V3RunTask:
         self.stumble_ticks_left[idx] = 0
         self.stumble_force_xy[idx] = 0.0
 
+        if bool(self.cfg.parallel_lanes):
+            is_gap_env = (cat_sel == self.gaps_graded_cat_idx) | (cat_sel == self.gaps_trenches_cat_idx)
+            use_shallow = is_gap_env & (torch.rand(m, device=self.dev, generator=self.rng) < 0.30)
+            shallow_d = -0.65 + 0.25 * torch.rand(m, device=self.dev, generator=self.rng)
+            self.shallow_gap_depth[idx] = torch.where(use_shallow, shallow_d, torch.full_like(shallow_d, -1.0))
+        else:
+            self.shallow_gap_depth[idx] = -1.0
+
         blind = self._current_blind_mask()
         valid_now = (~blind).float().unsqueeze(-1)
         scan_now = torch.where(valid_now > 0.5, self.world.raw_height_scan, torch.zeros_like(self.world.raw_height_scan))
+        scan_now = self._apply_shallow_gap_dr(scan_now, valid_now)
         self.extero_valid[idx] = valid_now[idx]
         self.actor_scan[idx] = scan_now[idx]
 
@@ -1130,11 +1504,13 @@ class V3RunTask:
         self._apply_swing_stumble_dr()
         extero_valid, actor_scan = w.step(target, apply_sensor_dr=True, apply_dynamic_perturb=True, clear_wrench=False)
         self.extero_valid.copy_(extero_valid)
-        self.actor_scan.copy_(actor_scan)
+        self.actor_scan.copy_(self._apply_shallow_gap_dr(actor_scan, extero_valid))
         self.previous.copy_(self.actions.encode(target))
 
         # Ground, clearance, velocity & heading state
         floor_z, foot_clear, ahead_step, ahead_gap = self._local_ground_and_foot_state()
+        delta_floor_z = (floor_z - self.prev_floor_z).nan_to_num()
+        self.prev_floor_z.copy_(floor_z)
         com_now = _finite(w.torso_com)
         com_h = com_now[:, 2] - floor_z
         vel_world = (com_now - self.prev_com) / V3_POLICY_DT
@@ -1197,17 +1573,13 @@ class V3RunTask:
             | (~w.qpos.isfinite().all(dim=1))
             | (~w.qvel.isfinite().all(dim=1))
         )
-        fallen = (up_cos < 0.70) | (com_h < 0.20) | (w.qpos[:, 2] < -0.45)
-        course_completed = out_of_tile & (~fallen) & (~nonfinite)
-        forward_disp = ((com_now[:, :2] - self.spawn_xy) * self.spawn_dir).sum(dim=-1)
-        forward_course_completed = course_completed & (forward_disp >= 0.45)
-        failed = nonfinite | fallen | (hb_fault & (self.age >= 15))
-        healthy = ~failed
-
-        # Normal-vs-rough balance distinction (flat/smooth stays 100% strict aerial SLIP!)
+        # Normal-vs-rough balance distinction + Terrain-Gated Adaptive Phase Release (Track B.3/R3)
+        # Flat/smooth ground (~obstacle_active & ~rough_balance_mask) keeps 100% strict 1.85 Hz aerial SLIP + RUN_DECEL!
         is_disc_now = self.is_discrete_cat[self.env_cat_id]
         is_rough_now = self.is_rough_cat[self.env_cat_id]
         is_pert_now = self.is_perturb_cat[self.env_cat_id]
+        dz_dx = self.last_dz_dx
+        obstacle_active = (ahead_step > 0.03) | (ahead_gap > 0.08) | (dz_dx.abs() > 0.10) | is_disc_now
         rough_balance_mask = (
             is_disc_now
             | is_rough_now
@@ -1219,6 +1591,24 @@ class V3RunTask:
         )
         self.last_rough_balance_mask.copy_(rough_balance_mask)
 
+        foot_safe_com_h = com_now[:, 2] - torch.minimum(floor_z, w.foot_pos[:, :, 2].mean(dim=1) - 0.020)
+        eff_com_h = torch.where(obstacle_active, foot_safe_com_h, com_h)
+        com_h_min = torch.where(
+            obstacle_active,
+            torch.full_like(eff_com_h, 0.10),
+            torch.where(
+                self.env_lane_id != 0,
+                torch.full_like(eff_com_h, 0.16),
+                torch.full_like(eff_com_h, 0.20),
+            ),
+        )
+        fallen = (up_cos < 0.70) | (eff_com_h < com_h_min) | (w.qpos[:, 2] < -0.45)
+        course_completed = out_of_tile & (~fallen) & (~nonfinite)
+        forward_disp = ((com_now[:, :2] - self.spawn_xy) * self.spawn_dir).sum(dim=-1)
+        forward_course_completed = course_completed & (forward_disp >= 0.45)
+        failed = nonfinite | fallen | (hb_fault & (self.age >= 15))
+        healthy = ~failed
+
         # ------------------------------------------------------------------
         # Substep bilateral flight (>= 2 x 10ms = 20ms, >= 5mm clearance) state machine
         # ------------------------------------------------------------------
@@ -1227,7 +1617,7 @@ class V3RunTask:
         c_thr = float(self.cfg.min_flight_clearance_m)
         min_flt = int(self.cfg.min_flight_substeps)
         max_flt = int(self.cfg.max_clean_flight_substeps)
-        flight_posture_ok = (com_h >= 0.255) & (up_cos >= 0.86)
+        flight_posture_ok = (eff_com_h >= 0.255) & (up_cos >= 0.86)
 
         flight_sub_reward = torch.zeros(self.num_envs, device=self.dev)
         flight_td_pos = torch.zeros(self.num_envs, device=self.dev)
@@ -1574,15 +1964,22 @@ class V3RunTask:
         stalled = is_moving & (self.seg_elapsed >= 40) & (double_stall | too_slow)
         stall_pen = torch.where(stalled, -0.45, 0.0)
 
-        # Normal-vs-rough penalty scale: 1.0 on smooth/flat or whenever stalled; softened on active rough balance
+        # Normal-vs-rough + terrain-gated phase release:
+        # 1.0 on flat/smooth ground or when stalled; released on active obstacles so stutter-step / step-up works freely!
         rough_active = rough_balance_mask & (~stalled)
+        obstacle_release = obstacle_active & (~stalled)
         gait_pen_scale = torch.where(
-            rough_active,
-            torch.full_like(vx, float(self.cfg.rough_balance_soft_scale)),
-            torch.ones_like(vx),
+            obstacle_release,
+            torch.full_like(vx, 0.15),
+            torch.where(
+                rough_active,
+                torch.full_like(vx, float(self.cfg.rough_balance_soft_scale)),
+                torch.ones_like(vx),
+            ),
         )
+        phase_neg_scale = torch.where(obstacle_release, torch.zeros_like(vx), gait_pen_scale)
 
-        posture_gate = ((up_cos - 0.84) / 0.12).clamp(0.0, 1.0) * ((com_h - 0.245) / 0.045).clamp(0.0, 1.0)
+        posture_gate = ((up_cos - 0.84) / 0.12).clamp(0.0, 1.0) * ((eff_com_h - 0.245) / 0.045).clamp(0.0, 1.0)
         gate_min_vx = float(self.cfg.min_run_gate_speed)
         speed_frac = ((vx - gate_min_vx) / (v_tgt - gate_min_vx).clamp_min(0.25)).clamp(0.0, 1.0)
         forward_gate = (
@@ -1647,21 +2044,66 @@ class V3RunTask:
                 + flight_vel_bonus
                 + 0.14 * (stance_firm_substeps / max(1, n_sub))
             )
-            + is_run.float() * gait_pen_scale * (flight_sub_reward.clamp_max(0.0) + phase_sync.clamp_max(0.0))
+            + is_run.float() * (gait_pen_scale * flight_sub_reward.clamp_max(0.0) + phase_neg_scale * phase_sync.clamp_max(0.0))
             - run_pen_gate * gait_pen_scale * gait_event_pen
             + double_supp_pen
         )
         walk_gait_total = walk_gate * (phase_sync + 0.08 * (bilat_air_substeps == 0).float())
 
-        # Height-scan-coupled swing-foot clearance boost over ahead steps (>3 cm) or trenches (>12 cm)
-        obstacle_ahead = (ahead_step > 0.03) | (ahead_gap > 0.12)
-        step_target_clr = (0.045 + 0.95 * ahead_step + 0.045 * (ahead_gap > 0.12).float()).clamp(0.045, 0.19)
+        # Height-scan-coupled swing-foot & leading-edge clearance boost (z >= local_ahead_max_h + 0.04 m) over risers/curbs/gaps
+        obstacle_ahead = (ahead_step > 0.03) | (ahead_gap > 0.08)
+        step_target_clr = (0.045 + 0.95 * ahead_step + 0.045 * (ahead_gap > 0.08).float()).clamp(0.045, 0.21)
         l_swing_clr_frac = (foot_clear[:, 0] / step_target_clr).clamp(0.0, 1.0)
         r_swing_clr_frac = (foot_clear[:, 1] / step_target_clr).clamp(0.0, 1.0)
         step_clear_scale = torch.where(ahead_step >= 0.06, 1.40, 0.85)
         step_clear_rew = torch.where(
             obstacle_ahead & is_run & (~stalled) & (vx >= 0.20),
             step_clear_scale * ((~left_on_last).float() * l_swing_clr_frac + (~right_on_last).float() * r_swing_clr_frac),
+            0.0,
+        )
+        lead_req_z = self.last_ahead_max_z + 0.04
+        lead_sole_z = w.foot_pos[:, :, 2] - 0.020
+        lead_denom = (lead_req_z - (floor_z + 0.02)).clamp_min(0.05)
+        lead_clr_l = ((lead_sole_z[:, 0] - (floor_z + 0.02)) / lead_denom).clamp(0.0, 1.0)
+        lead_clr_r = ((lead_sole_z[:, 1] - (floor_z + 0.02)) / lead_denom).clamp(0.0, 1.0)
+        leading_clear_rew = torch.where(
+            ((ahead_step > 0.025) | (ahead_gap > 0.08) | is_disc_now) & is_moving & (~stalled) & (vx >= 0.20),
+            2.40 * ((~left_on_last).float() * lead_clr_l + (~right_on_last).float() * lead_clr_r),
+            0.0,
+        )
+        # Stair swing-knee lift reward + forward-pitch cap (> +14 deg) to stop Step-1 forward dives
+        stair_knee_lift_rew = torch.where(
+            ((ahead_step > 0.025) | is_disc_now) & is_moving & (~stalled) & (vx >= 0.20),
+            0.85 * (
+                (~right_on_last).float() * ((knee_abs[:, 0] - 0.45) / 0.65).clamp(0.0, 1.0)
+                + (~left_on_last).float() * ((knee_abs[:, 1] - 0.45) / 0.65).clamp(0.0, 1.0)
+            ),
+            0.0,
+        )
+        stair_fwd_pitch_pen = torch.where(
+            (ahead_step > 0.03) & is_moving & (pitch_t > math.radians(14.0)),
+            -3.50 * (pitch_t - math.radians(14.0)).clamp(0.0, 0.60),
+            0.0,
+        )
+        # Positive vertical climb reward on ramps, stairs, and curbs
+        is_climb_run = (
+            (self.env_lane_id == 1)
+            | (self.env_lane_id == 2)
+            | (self.env_cat_id == self.slopes_multi_cat_idx)
+            | (self.env_cat_id == self.slopes_graded_cat_idx)
+            | (self.env_cat_id == self.stairs_varied_cat_idx)
+            | (self.env_cat_id == self.stairs_graded_cat_idx)
+            | (self.env_cat_id == self.curbs_dropoffs_cat_idx)
+        )
+        r_climb_z = torch.where(
+            is_climb_run & is_moving & (vx_inst > 0.05),
+            25.0 * delta_floor_z.clamp(0.0, 0.06),
+            0.0,
+        )
+        # SOLE 6-point flat foothold landing bonus on treads & far gap lips
+        sole_td_rew = torch.where(
+            obstacle_active & is_moving & (~stalled) & (opp_td_events > 0.0),
+            1.80 * (l_grnd.float() * self.last_sole_affordance[:, 0] + r_grnd.float() * self.last_sole_affordance[:, 1]),
             0.0,
         )
 
@@ -1676,21 +2118,27 @@ class V3RunTask:
             0.0,
         )
 
-        # Asymmetric backward-pitch guard + uphill forward-lean shaping (prevents mid-ramp backward flips on slopes_multi)
-        uphill_ahead = (ahead_step > 0.03) & is_run & (~stalled)
+        # Asymmetric backward-pitch guard (< 0.0 deg) + forward-lean shaping (+4.0 deg flat/step, +10.5 deg >10 deg uphill)
+        uphill_steep_run = (dz_dx > 0.14) & is_moving & (~stalled)
+        uphill_pitch_tgt = torch.where(
+            uphill_steep_run,
+            torch.full_like(pitch_t, math.radians(10.5)),
+            torch.full_like(pitch_t, math.radians(4.0)),
+        )
+        uphill_lean_w = torch.where(uphill_steep_run, torch.full_like(pitch_t, 0.65), torch.full_like(pitch_t, 0.40))
         uphill_lean_rew = torch.where(
-            uphill_ahead,
-            0.35 * torch.exp(-((pitch_t - 0.10) / 0.08).square()),
+            is_moving & (~stalled),
+            uphill_lean_w * torch.exp(-((pitch_t - uphill_pitch_tgt) / math.radians(4.5)).square()),
             0.0,
         )
         bwd_pitch_pen = torch.where(
-            is_run & (pitch_t < -0.05),
-            -2.40 * (-pitch_t - 0.05).clamp(0.0, 0.50),
+            is_moving & (pitch_t < 0.0),
+            -2.40 * (-pitch_t).clamp(0.0, 0.50),
             0.0,
         )
         void_land_pen = -0.75 * (self.last_foot_void & (foot_clear < 0.04)).float().sum(dim=1) * is_run.float()
 
-        upright_gate = ((up_cos - 0.78) / 0.22).clamp(0.0, 1.0) * ((com_h - 0.225) / 0.065).clamp(0.0, 1.0)
+        upright_gate = ((up_cos - 0.78) / 0.22).clamp(0.0, 1.0) * ((eff_com_h - 0.225) / 0.065).clamp(0.0, 1.0)
         upright_rew = 0.80 * upright_gate + 0.55 * upright_gate * (is_moving & (~stalled) & (vx >= 0.25)).float()
         move_reward = (
             vel_track
@@ -1699,6 +2147,11 @@ class V3RunTask:
             + run_gait_total
             + walk_gait_total
             + step_clear_rew
+            + leading_clear_rew
+            + stair_knee_lift_rew
+            + stair_fwd_pitch_pen
+            + r_climb_z
+            + sole_td_rew
             + swing_dorsi_rew
             + uphill_lean_rew
             + bwd_pitch_pen
@@ -1780,6 +2233,15 @@ class V3RunTask:
         # Gate STOP_BRAKE reward by peak_run_vx: genuine runs (>=0.50 m/s) earn full 1.0x braking while 0.25 m/s idling gets 0.15x
         run_earned = ((self.peak_run_vx - 0.25) / 0.25).clamp(0.15, 1.0)
         stop_reward = run_earned * torch.where(settle_strict, stand_settle_reward, decel_catch_reward)
+        if bool(self.cfg.brake_polish):
+            brake_settle_bonus = (
+                8.0
+                * settle_strict.float()
+                * bilateral_st.float()
+                * torch.exp(-speed_xy_norm.square() / (0.06**2))
+                * ((up_cos - 0.88) / 0.10).clamp(0.0, 1.0)
+            )
+            stop_reward = stop_reward + run_earned * brake_settle_bonus
         stop_ok_tick = is_stop & healthy & bilateral_st & (speed_xy_norm <= 0.04) & (ang_norm <= 0.12)
         self.stop_settled_ticks = torch.where(stop_ok_tick, self.stop_settled_ticks + 1, 0)
 
@@ -1799,9 +2261,15 @@ class V3RunTask:
         stumble_excess = (foot_hf - 2.5 * fz_all.amax(dim=1).clamp_min(1.0)).clamp_min(0.0)
         pen_stumble = 0.65 * (stumble_excess / 40.0).clamp_max(2.0).sum(dim=1)
 
-        near_stop = (
-            0.040 - torch.minimum(q_j - self.hard_lo[None, :], self.hard_hi[None, :] - q_j)
-        ).clamp_min(0.0).amax(dim=1)
+        lo_dist = q_j - self.hard_lo[None, :]
+        hi_dist = self.hard_hi[None, :] - q_j
+        knee_ext_exempt = obstacle_active | (ahead_step > 0.025) | (dz_dx > 0.08)
+        if bool(knee_ext_exempt.any()):
+            lo_dist = lo_dist.clone()
+            hi_dist = hi_dist.clone()
+            lo_dist[:, 9] = torch.where(knee_ext_exempt, lo_dist[:, 9].clamp_min(0.040), lo_dist[:, 9])
+            hi_dist[:, 15] = torch.where(knee_ext_exempt, hi_dist[:, 15].clamp_min(0.040), hi_dist[:, 15])
+        near_stop = (0.040 - torch.minimum(lo_dist, hi_dist)).clamp_min(0.0).amax(dim=1)
         pen_rom = (
             0.35 * (near_stop / 0.040)
             + 1.20 * ((rom - 0.0002).clamp_min(0.0) / 0.0008).clamp(0.0, 1.0)
@@ -1817,22 +2285,43 @@ class V3RunTask:
         acc_leg = (target_acc[:, self.leg_idx] / 0.09).square()
         stop_decel = is_stop & (self.seg_elapsed < RUN_STOP_DECEL_SMOOTH_TICKS)
         smooth_hinge_scale = torch.where(stop_decel, RUN_STOP_DECEL_SMOOTH_SCALE, 1.0)
+        run_hinge_rad = torch.where(
+            obstacle_active,
+            torch.full_like(all_max_delta, 0.16),
+            torch.full_like(all_max_delta, RUN_SMOOTH_HINGE_RAD),
+        )
+        run_cliff_rad = torch.where(
+            obstacle_active,
+            torch.full_like(all_max_delta, 0.24),
+            torch.full_like(all_max_delta, RUN_SMOOTH_CLIFF_RAD),
+        )
         pen_smooth = (
             smooth_hinge_scale
             * (
                 0.12 * (delta_leg.amax(dim=1).clamp_max(9.0) + 0.35 * delta_leg.mean(dim=1))
                 + 0.06 * acc_leg.mean(dim=1).clamp_max(6.0)
-                + RUN_SMOOTH_HINGE_WEIGHT * (all_max_delta - RUN_SMOOTH_HINGE_RAD).clamp_min(0.0).clamp_max(0.50)
+                + RUN_SMOOTH_HINGE_WEIGHT * (all_max_delta - run_hinge_rad).clamp_min(0.0).clamp_max(0.50)
             )
-            + RUN_SMOOTH_CLIFF_PENALTY * (all_max_delta > RUN_SMOOTH_CLIFF_RAD).float()
+            + RUN_SMOOTH_CLIFF_PENALTY * (all_max_delta > run_cliff_rad).float()
         )
         upper_q = q_j[:, :6] - self.neutral[:6]
         pen_upper = (0.30 + 0.70 * self.progress) * (0.35 * upper_q.square().sum(dim=1) + 0.02 * qd[:, :6].square().sum(dim=1))
         total_pen = pen_rom + pen_spen + pen_hb + pen_therm + pen_slip + pen_stumble + pen_smooth + pen_upper
 
-        course_bonus = torch.where(forward_course_completed, float(self.cfg.course_completed_bonus), 0.0)
+        course_bonus = torch.where(forward_course_completed, float(self.course_completed_bonus), 0.0)
         healthy_reward = torch.where(is_stop, stop_reward, move_reward) - total_pen + course_bonus
-        reward = torch.where(healthy, _finite(healthy_reward), torch.full_like(healthy_reward, float(self.cfg.fail_penalty)))
+        fail_pen_vec = (
+            torch.where(
+                self.env_lane_id != 0,
+                torch.full_like(healthy_reward, self.obstacle_fail_penalty),
+                torch.full_like(healthy_reward, self.fail_penalty),
+            )
+            if bool(self.cfg.parallel_lanes)
+            else torch.full_like(healthy_reward, self.fail_penalty)
+        )
+        if bool(self.cfg.brake_polish):
+            fail_pen_vec = torch.where(is_stop, torch.full_like(fail_pen_vec, -30.0), fail_pen_vec)
+        reward = torch.where(healthy, _finite(healthy_reward), fail_pen_vec)
 
         self.age.add_(1)
         self.seg_elapsed.add_(1)
@@ -1863,7 +2352,71 @@ class V3RunTask:
             self.rough_comp_ema = (1.0 - alpha) * self.rough_comp_ema + alpha * batch_comp
             self.rough_done_seen = True
 
-        # Performance-gated monotonic curriculum: advance curr_level smoothly when Tier-0 cruise sustains real aerial running
+        # Per-lane episode duration tracking (prevents short dying episodes from inflating lane_level)
+        if bool(done.any()):
+            done_lanes = self.env_lane_id[done]
+            ep_age_s = self.age[done].float() * V3_POLICY_DT
+            eff_dur_s = torch.where(
+                forward_course_completed[done],
+                torch.full_like(ep_age_s, float(self.episode_ticks) * V3_POLICY_DT),
+                ep_age_s,
+            )
+            lane_done_cnt = torch.bincount(done_lanes, minlength=4)
+            lane_dur_sum = torch.zeros(4, dtype=torch.float32, device=self.dev)
+            lane_dur_sum.scatter_add_(0, done_lanes, eff_dur_s)
+            has_lane_done = lane_done_cnt > 0
+            lane_dur_batch = lane_dur_sum / lane_done_cnt.float().clamp_min(1.0)
+            alpha_lane = torch.where(
+                self.lane_ep_done_count == 0,
+                torch.ones(4, dtype=torch.float32, device=self.dev),
+                (lane_done_cnt.float() / 64.0).clamp(0.02, 0.25),
+            )
+            self.lane_ep_dur_ema = torch.where(
+                has_lane_done,
+                (1.0 - alpha_lane) * self.lane_ep_dur_ema + alpha_lane * lane_dur_batch,
+                self.lane_ep_dur_ema,
+            )
+            self.lane_ep_done_count = self.lane_ep_done_count + lane_done_cnt
+
+        # Vectorized 4-Lane independent EMA & difficulty level tracking (zero per-lane GPU->CPU syncs)
+        # Gate by age >= 25 (0.50 s) so kb_smooth_launch v_kick ticks 0..24 can NEVER award phantom lane0_flat credit,
+        # AND close flat-apron farming on obstacle Lanes 1/2/3 (require lx >= +0.18 or com_z - init_com_z >= 0.035).
+        obs_lane_engaged = (
+            (self.env_lane_id == 0)
+            | (local_xy[:, 0] >= 0.18)
+            | (((self.env_lane_id == 1) | (self.env_lane_id == 2)) & ((com_now[:, 2] - self.init_com_z) >= 0.035))
+            | ((self.env_cat_id == self.rough_cobbles_cat_idx) & (torch.linalg.norm(local_xy, dim=-1) >= 0.18))
+        )
+        lane_track_ok = (
+            healthy
+            & (self.age >= 25)
+            & (up_cos >= 0.85)
+            & (~stalled)
+            & (
+                (is_stop & (speed_xy_norm <= 0.15))
+                | ((~is_stop) & (vx >= 0.55 * v_tgt.clamp_min(0.20)))
+            )
+            & (obs_lane_engaged if bool(self.cfg.parallel_lanes) else torch.ones_like(healthy))
+        )
+        lane_counts = torch.bincount(self.env_lane_id, minlength=4).float()
+        lane_ok_sum = torch.zeros(4, dtype=torch.float32, device=self.dev)
+        lane_ok_sum.scatter_add_(0, self.env_lane_id, lane_track_ok.float())
+        lane_valid = lane_counts >= 4.0
+        lane_mean = lane_ok_sum / lane_counts.clamp_min(1.0)
+        self.lane_ema = torch.where(lane_valid, 0.99 * self.lane_ema + 0.01 * lane_mean, self.lane_ema)
+        if bool(self.cfg.parallel_lanes):
+            lane_dur_gate = (self.lane_ep_done_count < 8) | (self.lane_ep_dur_ema >= 2.0)
+            target_l = ((self.lane_ema - 0.16) / 0.34).clamp(0.0, 1.0)
+            up_l = torch.minimum(target_l, self.lane_level + 0.003)
+            dn_l = (self.lane_level - 0.001).clamp_min(0.0)
+            next_l = torch.where(
+                (target_l > self.lane_level) & lane_dur_gate,
+                up_l,
+                torch.where((self.lane_ema < 0.10) & (self.lane_level > 0.05), dn_l, self.lane_level),
+            )
+            self.lane_level = torch.where(lane_valid, next_l, self.lane_level)
+
+        # Performance-gated monotonic curriculum: 4-lane parallel OR legacy Tier-0 aerial gate
         tier0_cruise = self.is_tier0_cat[self.env_cat_id] & is_run & (v_tgt >= 0.72) & (self.seg_elapsed >= 35)
         if bool(tier0_cruise.any()):
             t0_vx = float(vx_inst[tier0_cruise].mean().item())
@@ -1875,7 +2428,8 @@ class V3RunTask:
             self.tier0_flight_ema = 0.95 * self.tier0_flight_ema + 0.05 * t0_flt
             self.tier0_substep_flight_ema = 0.95 * self.tier0_substep_flight_ema + 0.05 * t0_sub_flt
             if (
-                self.tier0_vx_ema >= 0.65
+                (not bool(self.cfg.parallel_lanes))
+                and self.tier0_vx_ema >= 0.65
                 and self.tier0_up85_ema >= 0.90
                 and (
                     self.tier0_flight_ema > RUN_CURR_FLIGHT_EMA_GATE
@@ -1883,6 +2437,11 @@ class V3RunTask:
                 )
             ):
                 self.curr_level = min(1.0, self.curr_level + RUN_CURR_STEP_INC)
+
+        if bool(self.cfg.parallel_lanes):
+            self.curr_level = float(self.lane_level.mean().item())
+        else:
+            self.lane_level.fill_(self.curr_level)
 
         speed_score = (
             (vx / v_tgt.clamp_min(0.25)).clamp(0.0, 1.0) * is_run.float()
@@ -1916,6 +2475,18 @@ class V3RunTask:
             "rough_surv_rate_mean": torch.full((self.num_envs,), self.rough_surv_ema, device=self.dev),
             "rough_comp_rate_mean": torch.full((self.num_envs,), self.rough_comp_ema, device=self.dev),
             "curriculum_level_mean": torch.full((self.num_envs,), self.curr_level, device=self.dev),
+            "lane0_flat_mean": self.lane_ema[0].expand(self.num_envs),
+            "lane1_slope_mean": self.lane_ema[1].expand(self.num_envs),
+            "lane2_stair_mean": self.lane_ema[2].expand(self.num_envs),
+            "lane3_gap_mean": self.lane_ema[3].expand(self.num_envs),
+            "lane_lvl0_mean": self.lane_level[0].expand(self.num_envs),
+            "lane_lvl1_mean": self.lane_level[1].expand(self.num_envs),
+            "lane_lvl2_mean": self.lane_level[2].expand(self.num_envs),
+            "lane_lvl3_mean": self.lane_level[3].expand(self.num_envs),
+            "lane_dur0_mean": self.lane_ep_dur_ema[0].expand(self.num_envs),
+            "lane_dur1_mean": self.lane_ep_dur_ema[1].expand(self.num_envs),
+            "lane_dur2_mean": self.lane_ep_dur_ema[2].expand(self.num_envs),
+            "lane_dur3_mean": self.lane_ep_dur_ema[3].expand(self.num_envs),
             "tier0_vx_ema_mean": torch.full((self.num_envs,), self.tier0_vx_ema, device=self.dev),
             "tier0_up85_ema_mean": torch.full((self.num_envs,), self.tier0_up85_ema, device=self.dev),
             "tier0_flight_ema_mean": torch.full((self.num_envs,), self.tier0_flight_ema, device=self.dev),
@@ -1953,6 +2524,11 @@ class V3RunTask:
         return {
             "progress": float(self.progress),
             "curr_level": float(self.curr_level),
+            "lane_ema": self.lane_ema.detach().cpu().clone(),
+            "lane_level": self.lane_level.detach().cpu().clone(),
+            "shallow_gap_depth": self.shallow_gap_depth.detach().cpu().clone(),
+            "lane_ep_dur_ema": self.lane_ep_dur_ema.detach().cpu().clone(),
+            "lane_ep_done_count": self.lane_ep_done_count.detach().cpu().clone(),
             "tier0_vx_ema": float(self.tier0_vx_ema),
             "tier0_up85_ema": float(self.tier0_up85_ema),
             "tier0_flight_ema": float(self.tier0_flight_ema),
@@ -1970,6 +2546,20 @@ class V3RunTask:
             self.curr_level = min(1.0, max(0.0, float(self.cfg.init_curr_level)))
         else:
             self.curr_level = min(1.0, max(saved_level, float(self.cfg.init_curr_level)))
+        if "lane_ema" in state and state["lane_ema"] is not None:
+            self.lane_ema.copy_(torch.as_tensor(state["lane_ema"], dtype=torch.float32, device=self.dev))
+        if "lane_level" in state and state["lane_level"] is not None:
+            self.lane_level.copy_(torch.as_tensor(state["lane_level"], dtype=torch.float32, device=self.dev))
+        else:
+            self.lane_level.fill_(self.curr_level)
+        if "shallow_gap_depth" in state and state["shallow_gap_depth"] is not None:
+            s_t = torch.as_tensor(state["shallow_gap_depth"], dtype=torch.float32, device=self.dev)
+            if s_t.shape == self.shallow_gap_depth.shape:
+                self.shallow_gap_depth.copy_(s_t)
+        if "lane_ep_dur_ema" in state and state["lane_ep_dur_ema"] is not None:
+            self.lane_ep_dur_ema.copy_(torch.as_tensor(state["lane_ep_dur_ema"], dtype=torch.float32, device=self.dev))
+        if "lane_ep_done_count" in state and state["lane_ep_done_count"] is not None:
+            self.lane_ep_done_count.copy_(torch.as_tensor(state["lane_ep_done_count"], dtype=torch.long, device=self.dev))
         self.tier0_vx_ema = float(state.get("tier0_vx_ema", 0.0))
         self.tier0_up85_ema = float(state.get("tier0_up85_ema", 0.0))
         self.tier0_flight_ema = float(state.get("tier0_flight_ema", 0.0))

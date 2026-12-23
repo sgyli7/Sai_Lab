@@ -14,6 +14,7 @@ os.environ.setdefault("OMP_NUM_THREADS", "1")
 os.environ.setdefault("MKL_NUM_THREADS", "1")
 os.environ.setdefault("NUMEXPR_NUM_THREADS", "1")
 
+from collections import deque
 from dataclasses import dataclass
 import json
 import math
@@ -120,6 +121,112 @@ OMNI_TO_LOCO_MAX_ABS_BVY_MPS = 0.25
 OMNI_TO_LOCO_UP_Z_MIN = 0.96
 OMNI_TO_LOCO_MIN_HEIGHT_M = 0.295
 OMNI_VEL_EMA_ALPHA = 0.25
+SPRINT_MAX_SLOPE_DEG = 7.0
+SPRINT_MAX_STEP_M = 0.045
+SPRINT_MAX_DROP_M = 0.055
+SPRINT_MAX_PLANE_RMS_M = 0.015
+SPRINT_MIN_UP_Z = 0.90
+SPRINT_MAX_PITCH_RATE_RAD_S = 3.5
+SPRINT_MAX_ROLL_RATE_RAD_S = 5.0
+SPRINT_MAX_ABS_BVY_MPS = 1.35
+SPRINT_FALLBACK_COOLDOWN_TICKS = 25
+SPRINT_FALLBACK_WALK_VX_MPS = 0.45
+SPRINT_FALLBACK_DECEL_MIN_TICKS = 20
+SPRINT_FALLBACK_DECEL_MAX_BVX_MPS = 0.55
+SPRINT_FALLBACK_DECEL_MIN_UP_Z = 0.85
+OMNI_PURE_MAX_REVERSE_VX_MPS = 0.22
+OMNI_REVERSE_GOV_START_MPS = 0.40
+OMNI_REVERSE_GOV_GAIN = 0.80
+OMNI_COMBO_MAX_REVERSE_VX_MPS = 0.22
+OMNI_REVERSE_MAX_ABS_VYAW_RAD_S = 0.50
+OMNI_REVERSE_MAX_ABS_VY_MPS = 0.16
+OMNI_VX_SLEW_PER_TICK = 0.025
+OMNI_EXIT_WALK_RAMP_TICKS = 18
+LOCO_TO_OMNI_TRIGGER_BVX_MPS = 0.08
+LOCO_TO_OMNI_MIN_TICKS = 8
+LOCO_TO_OMNI_MAX_TICKS = 30
+LOCO_TO_OMNI_SETTLE_TICKS = 4
+LOCO_TO_OMNI_MAX_BVX_MPS = 0.06
+LOCO_TO_OMNI_MAX_ABS_BVY_MPS = 0.20
+LOCO_TO_OMNI_UP_Z_MIN = 0.96
+LOCO_TO_OMNI_MAX_PITCH_RATE_RAD_S = 1.2
+
+
+def _clamp_omni_command(vx: float, vy: float, vyaw: float) -> tuple[float, float, float]:
+    """Clamp reverse commands strictly inside loco_manip_wbc_v3.onnx training distribution."""
+    vx_f, vy_f, vyaw_f = float(vx), float(vy), float(vyaw)
+    if vx_f < OMNI_WBC_REVERSE_VX_THRESHOLD_MPS:
+        if abs(vyaw_f) > 0.05 or abs(vy_f) > 0.05:
+            return (
+                max(vx_f, -OMNI_COMBO_MAX_REVERSE_VX_MPS),
+                max(-OMNI_REVERSE_MAX_ABS_VY_MPS, min(OMNI_REVERSE_MAX_ABS_VY_MPS, vy_f)),
+                max(-OMNI_REVERSE_MAX_ABS_VYAW_RAD_S, min(OMNI_REVERSE_MAX_ABS_VYAW_RAD_S, vyaw_f)),
+            )
+        return max(vx_f, -OMNI_PURE_MAX_REVERSE_VX_MPS), vy_f, vyaw_f
+    return vx_f, vy_f, vyaw_f
+DEFAULT_STANDUP_RECOVERY_UP_Z = 0.92
+STANDUP_EXIT_MIN_COM_HEIGHT_M = 0.24
+STANDUP_EXIT_MAX_SPEED_XY_MPS = 0.35
+STANDUP_EXIT_FOOT_FORCE_THRESHOLD_N = 5.0
+STANDUP_UNFOLD_START_TICKS = 12
+STANDUP_UNFOLD_RATE_RAD = 0.06
+STANDUP_EXIT_MAX_UPPER_RAD = 0.22
+STANDUP_UNFOLD_CMD_DONE_RAD = 0.02
+STANDUP_UNFOLD_MAX_TICKS = 45
+STANDUP_STEEP_SLOPE_HOLD_DEG = 6.0
+STANDUP_STEEP_SLOPE_MAX_PLANE_RMS_M = 0.020
+STANDUP_MOTION_CMD_EPS = 0.05
+STANDUP_REACTIVE_REFALL_WINDOW_TICKS = 150
+
+
+def _local_support_plane_slope(height_scan: Any, extero_valid: float) -> tuple[float, float]:
+    """Fit 2D plane h = bx*x + by*y + c on 5x5 stance patch (ix=2..6, iy=3..7); return (slope_deg, rms_m)."""
+    if extero_valid <= 0.5 or height_scan is None:
+        return 0.0, 0.0
+    scan = np.asarray(height_scan, dtype=np.float64).reshape(-1)
+    if scan.size != V3_HEIGHT_SCAN_NX * V3_HEIGHT_SCAN_NY:
+        return 0.0, 0.0
+    pts: list[tuple[float, float, float]] = []
+    for ix in range(2, 7):
+        x = (ix - 4) * 0.10
+        base = ix * V3_HEIGHT_SCAN_NY
+        for iy in range(3, 8):
+            v = float(scan[base + iy])
+            if math.isfinite(v) and v > -0.95:
+                pts.append((x, (iy - 5) * 0.10, v))
+    if len(pts) < 9:
+        return 0.0, 0.0
+    arr = np.asarray(pts, dtype=np.float64)
+    mx, my, mh = arr.mean(axis=0)
+    dx = arr[:, 0] - mx
+    dy = arr[:, 1] - my
+    dh = arr[:, 2] - mh
+    sxx = float(np.dot(dx, dx))
+    syy = float(np.dot(dy, dy))
+    sxy = float(np.dot(dx, dy))
+    sxh = float(np.dot(dx, dh))
+    syh = float(np.dot(dy, dh))
+    det = sxx * syy - sxy * sxy
+    if abs(det) < 1e-12:
+        return 0.0, 0.0
+    bx = (syy * sxh - sxy * syh) / det
+    by = (sxx * syh - sxy * sxh) / det
+    resid = dh - (bx * dx + by * dy)
+    slope_deg = math.degrees(math.atan(math.hypot(bx, by)))
+    rms_m = math.sqrt(float(np.mean(resid * resid)))
+    return slope_deg, rms_m
+STUCK_WINDOW_TICKS = 50
+STUCK_TRIGGER_ATTEMPT_TICKS = 130
+STUCK_TRIGGER_MAX_UP_Z = 0.70
+STUCK_TRIGGER_MAX_UP_Z_SPAN = 0.10
+STUCK_TRIGGER_MAX_COM_H_SPAN_M = 0.035
+STUCK_HARD_TIMEOUT_TICKS = 180
+STUCK_HARD_MAX_UP_Z = 0.55
+STUCK_WEDGED_ATTEMPT_TICKS = 150
+STUCK_WEDGED_MAX_UP_Z_SPAN = 0.06
+STUCK_WEDGED_MAX_COM_H_SPAN_M = 0.025
+UNSTICK_REFLEX_TICKS = 32
+UNSTICK_PHASE1_TICKS = 16
 _LATEST_CLOCK_OBS_START = (V3_HISTORY - 1) * V3_FRAME_DIM + 60  # 252:254 in 458-D obs
 _FRAME_CLOCK_START = 60  # 60:62 in 64-D proprio frame
 
@@ -755,6 +862,7 @@ class DualPolicyCerebellumRunner:
         phase_hz: float | None = None,
         run_phase_hz: float = DEFAULT_RUN_PHASE_HZ,
         auto_standup_enabled: bool = True,
+        require_foot_contact_for_standup_exit: bool = True,
         blend_ticks: int = DEFAULT_BLEND_TICKS,
         max_blend_delta_rad: float = DEFAULT_MAX_BLEND_DELTA_RAD,
         verify_receipt: bool = True,
@@ -766,7 +874,20 @@ class DualPolicyCerebellumRunner:
         if spec is None:
             spec = spec_for(mass, load_model(mass))
         self.spec = spec
-        self.safety = safety or V3SafetyConfig()
+        self.safety = (
+            safety
+            if safety is not None
+            else V3SafetyConfig(standup_recovery_up_z=DEFAULT_STANDUP_RECOVERY_UP_Z)
+        )
+        self._auto_standup_enabled = bool(auto_standup_enabled)
+        self._require_foot_contact_for_standup_exit = bool(
+            getattr(
+                self.safety,
+                "require_foot_contact_for_standup_exit",
+                require_foot_contact_for_standup_exit,
+            )
+            and require_foot_contact_for_standup_exit
+        )
         self.blend_ticks = max(0, int(blend_ticks))
         self.max_blend_delta_rad = float(max_blend_delta_rad)
         self.verify_receipt = bool(verify_receipt)
@@ -834,12 +955,16 @@ class DualPolicyCerebellumRunner:
             )
 
         self._neutral = np.asarray(spec.neutral, dtype=np.float32).copy()
+        self._cmd_lo = np.asarray(spec.command_ranges[:, 0], dtype=np.float32).copy()
+        self._cmd_hi = np.asarray(spec.command_ranges[:, 1], dtype=np.float32).copy()
+        self._hard_lo = np.asarray(spec.hard_ranges[:, 0], dtype=np.float32).copy()
+        self._hard_hi = np.asarray(spec.hard_ranges[:, 1], dtype=np.float32).copy()
         hold_pose = resting_center(spec, knee_bend=0.15).astype(np.float32)
         hold_pose[V3_BEAK_AXIS] = 0.0
         self._neutral_hold_targets = np.clip(
             hold_pose,
-            np.asarray(spec.command_ranges[:, 0], dtype=np.float32),
-            np.asarray(spec.command_ranges[:, 1], dtype=np.float32),
+            self._cmd_lo,
+            self._cmd_hi,
         )
         self.controller = CerebellumController(
             spec,
@@ -850,6 +975,26 @@ class DualPolicyCerebellumRunner:
             auto_standup_enabled=auto_standup_enabled,
             policy_outputs_absolute_rad=True,
         )
+
+        # Track A.3: Stricter StandUp exit gate & Closed-Loop Stuck-Recovery Reflex Supervisor
+        self._standup_active: bool = False
+        self._fall_ticks: int = 0
+        self._standup_settled_ticks: int = 0
+        self._standup_attempt_ticks: int = 0
+        self._standup_retry_count: int = 0
+        self._standup_unfold_active: bool = False
+        self._standup_unfold_ticks: int = 0
+        self._standup_unfold_targets: np.ndarray = np.zeros(6, dtype=np.float32)
+        self._standup_in_calm_hold: bool = False
+        self._standup_hold_until_motion: bool = False
+        self._ticks_since_standup_exit: int = 1000
+        self._unstick_ticks_remaining: int = 0
+        self._unstick_roll_sign: float = 1.0
+        self._unstick_reflex_active_this_tick: bool = False
+        self._stuck_up_z_window: deque[float] = deque(maxlen=STUCK_WINDOW_TICKS)
+        self._stuck_com_h_window: deque[float] = deque(maxlen=STUCK_WINDOW_TICKS)
+        self._unstick_start_targets: np.ndarray = self._neutral.copy()
+        self._unstick_phase2_start_targets: np.ndarray = self._neutral.copy()
 
         # Runtime routing, outer protocol, ActionGoal, watchdog & System 1.5 state
         self.active_policy_slot: str = "neutral_hold"
@@ -875,6 +1020,13 @@ class DualPolicyCerebellumRunner:
         self._omni_bridge_settle_ticks: int = 0
         self._omni_bvx_ema: float = 0.0
         self._omni_bvy_ema: float = 0.0
+        self._loco_to_omni_bridge_active: bool = False
+        self._loco_to_omni_bridge_ticks: int = 0
+        self._loco_to_omni_bridge_settle_ticks: int = 0
+        self._omni_cmd_vx: float = 0.0
+        self._omni_exit_walk_ramp_active: bool = False
+        self._omni_exit_walk_ramp_ticks: int = 0
+        self._sprint_fallback_cooldown_ticks: int = 0
 
         self._requested_skill: str | None = None
         self._step_skill_override: str | None = None
@@ -986,6 +1138,34 @@ class DualPolicyCerebellumRunner:
     def stand_hold_active(self) -> bool:
         return bool(self._stand_hold_active)
 
+    @property
+    def require_foot_contact_for_standup_exit(self) -> bool:
+        return bool(self._require_foot_contact_for_standup_exit)
+
+    @require_foot_contact_for_standup_exit.setter
+    def require_foot_contact_for_standup_exit(self, value: bool) -> None:
+        self._require_foot_contact_for_standup_exit = bool(value)
+
+    @property
+    def standup_retry_count(self) -> int:
+        return int(self._standup_retry_count)
+
+    @property
+    def unstick_reflex_active(self) -> bool:
+        return bool(self._unstick_reflex_active_this_tick)
+
+    @property
+    def standup_attempt_ticks(self) -> int:
+        return int(self._standup_attempt_ticks)
+
+    @property
+    def unstick_ticks_remaining(self) -> int:
+        return int(self._unstick_ticks_remaining)
+
+    @property
+    def unstick_roll_sign(self) -> float:
+        return float(self._unstick_roll_sign)
+
     def preferred_crouch_skill(self) -> str:
         """Return 'loco_manip' when loaded, else 'locomotion' for C crouch/sit routing."""
         return "loco_manip" if self.has_loco_manip_policy else "locomotion"
@@ -1049,6 +1229,13 @@ class DualPolicyCerebellumRunner:
     def reset(self) -> None:
         """Reset CerebellumController history, auto-standup, ActionGoal, watchdog & hold state."""
         self.controller.reset()
+        self._standup_active = False
+        self._standup_hold_until_motion = False
+        self._ticks_since_standup_exit = 1000
+        self._fall_ticks = 0
+        self._reset_standup_supervisor_state(reset_retries=True)
+        self._unstick_start_targets = self._neutral.copy()
+        self._unstick_phase2_start_targets = self._neutral.copy()
         self.active_policy_slot = "neutral_hold"
         self._prev_policy_slot = None
         self.last_routed_mode = "stand"
@@ -1061,6 +1248,7 @@ class DualPolicyCerebellumRunner:
         self._run_decel_cyclic_clock_active = False
         self._last_run_decel_cyclic_clock = False
         self._crouch_active = False
+        self._sprint_fallback_cooldown_ticks = 0
 
         self._requested_skill = None
         self._step_skill_override = None
@@ -1248,6 +1436,11 @@ class DualPolicyCerebellumRunner:
         self._omni_bvx_ema = 0.0
         self._omni_bvy_ema = 0.0
 
+    def _clear_loco_to_omni_bridge(self) -> None:
+        self._loco_to_omni_bridge_active = False
+        self._loco_to_omni_bridge_ticks = 0
+        self._loco_to_omni_bridge_settle_ticks = 0
+
     def _reset_gait_handoff(self, *, state: str = "STAND") -> None:
         self._gait_state = str(state)
         self._sprint_gather_ticks = 0
@@ -1257,6 +1450,10 @@ class DualPolicyCerebellumRunner:
         self._active_phase_hz = self.walk_phase_hz
         self._run_decel_cyclic_clock_active = False
         self._clear_omni_bridge()
+        self._clear_loco_to_omni_bridge()
+        self._omni_cmd_vx = 0.0
+        self._omni_exit_walk_ramp_active = False
+        self._omni_exit_walk_ramp_ticks = 0
 
     def _set_gait_state(self, new_state: str) -> None:
         if new_state != self._gait_state:
@@ -1381,30 +1578,119 @@ class DualPolicyCerebellumRunner:
         qvel = np.asarray(sensors["qvel"], dtype=np.float64)
         _, qx, qy, _ = map(float, qpos[3:7])
         up_z = 1.0 - 2.0 * (qx * qx + qy * qy)
+        roll_rate = float(qvel[3]) if qvel.size >= 4 else 0.0
+        pitch_rate = float(qvel[4]) if qvel.size >= 5 else 0.0
+        yaw_rate = float(qvel[5]) if qvel.size >= 6 else 0.0
         bvel_xy = body_frame_velocity_mps(qpos, qvel)
         bvx = float(bvel_xy[0])
         bvy = float(bvel_xy[1])
         com_height_m = float(sensors.get("com_height_m", float(qpos[2])))
+        speed_xy = math.hypot(bvx, bvy)
+
+        # Issue #4: terrain & instability guard with cooldown hysteresis to keep RUN on flat ground.
+        extero_valid = float(sensors.get("extero_valid", 1.0))
+        height_scan = sensors.get("height_scan")
+        ts = distill_terrain_summary(height_scan, extero_valid)
+        support_slope_deg, support_plane_rms_m = _local_support_plane_slope(
+            height_scan,
+            extero_valid,
+        )
+        terrain_unsafe = bool(
+            ts.get("extero_valid", False)
+            and (
+                abs(float(ts.get("slope_deg", 0.0))) >= SPRINT_MAX_SLOPE_DEG
+                or support_slope_deg >= SPRINT_MAX_SLOPE_DEG
+                or float(ts.get("ahead_max_step_m", 0.0)) >= SPRINT_MAX_STEP_M
+                or abs(float(ts.get("ahead_min_drop_m", 0.0))) >= SPRINT_MAX_DROP_M
+                or support_plane_rms_m >= SPRINT_MAX_PLANE_RMS_M
+            )
+        )
+        posture_unsafe = (
+            up_z < SPRINT_MIN_UP_Z
+            or abs(pitch_rate) > SPRINT_MAX_PITCH_RATE_RAD_S
+            or abs(roll_rate) > SPRINT_MAX_ROLL_RATE_RAD_S
+            or abs(bvy) > SPRINT_MAX_ABS_BVY_MPS
+        )
+        sprint_env_unsafe = terrain_unsafe or posture_unsafe
+        if sprint_env_unsafe:
+            self._sprint_fallback_cooldown_ticks = SPRINT_FALLBACK_COOLDOWN_TICKS
+        else:
+            self._sprint_fallback_cooldown_ticks = max(0, self._sprint_fallback_cooldown_ticks - 1)
+        sprint_blocked = sprint_env_unsafe or (self._sprint_fallback_cooldown_ticks > 0)
+        safe_walk_vx = min(eff_vx, SPRINT_FALLBACK_WALK_VX_MPS) if (sprint and sprint_blocked) else eff_vx
 
         if sprint:
             self._clear_omni_bridge()
+            self._clear_loco_to_omni_bridge()
+            self._omni_cmd_vx = 0.0
+            self._omni_exit_walk_ramp_active = False
+            self._omni_exit_walk_ramp_ticks = 0
 
-        # Clean S reverse & Q/E lateral strafe routing: use loco_manip when loaded (keeps W big-stride on locomotion)
+        # Clean S reverse & Q/E lateral strafe routing: use loco_manip when loaded,
+        # guarded by LOCO_TO_OMNI braking bridge, in-distribution combo clamp, and vx slew ramp.
         in_run_flow = self._gait_state in ("SPRINT_GATHER", "RUN", "RUN_DECEL", "STOP_BRAKE")
-        if (
+        omni_wanted = (
             wants_move
             and not sprint
             and skill is None
             and not in_run_flow
             and self.preferred_omni_skill(eff_vx, eff_vy) == "loco_manip"
-        ):
+        )
+        if omni_wanted:
+            self._clear_omni_bridge()
+            self._omni_exit_walk_ramp_active = False
+            self._omni_exit_walk_ramp_ticks = 0
+            if (
+                not self._loco_to_omni_bridge_active
+                and self._prev_policy_slot != "loco_manip"
+                and (
+                    bvx > LOCO_TO_OMNI_TRIGGER_BVX_MPS
+                    or (
+                        self._prev_policy_slot == "locomotion"
+                        and abs(pitch_rate) > LOCO_TO_OMNI_MAX_PITCH_RATE_RAD_S
+                    )
+                )
+            ):
+                self._loco_to_omni_bridge_active = True
+                self._loco_to_omni_bridge_ticks = 0
+                self._loco_to_omni_bridge_settle_ticks = 0
+            if self._loco_to_omni_bridge_active:
+                self._loco_to_omni_bridge_ticks += 1
+                settled = (
+                    bvx <= LOCO_TO_OMNI_MAX_BVX_MPS
+                    and abs(bvy) <= LOCO_TO_OMNI_MAX_ABS_BVY_MPS
+                    and up_z >= LOCO_TO_OMNI_UP_Z_MIN
+                    and abs(pitch_rate) <= LOCO_TO_OMNI_MAX_PITCH_RATE_RAD_S
+                )
+                self._loco_to_omni_bridge_settle_ticks = (
+                    self._loco_to_omni_bridge_settle_ticks + 1
+                ) if settled else 0
+                bridge_done = (self._loco_to_omni_bridge_ticks >= LOCO_TO_OMNI_MAX_TICKS) or (
+                    self._loco_to_omni_bridge_ticks >= LOCO_TO_OMNI_MIN_TICKS
+                    and self._loco_to_omni_bridge_settle_ticks >= LOCO_TO_OMNI_SETTLE_TICKS
+                )
+                if not bridge_done:
+                    self._omni_cmd_vx = 0.0
+                    self._set_gait_state("STAND")
+                    return 0.0, 0.0, 0.0, "stand", "locomotion", self.walk_phase_hz
+                self._clear_loco_to_omni_bridge()
+                self._omni_cmd_vx = 0.0
+            elif self._prev_policy_slot != "loco_manip":
+                self._omni_cmd_vx = 0.0
+
+            tgt_vx, tgt_vy, tgt_vyaw = _clamp_omni_command(eff_vx, eff_vy, eff_vyaw)
+            if tgt_vx < OMNI_WBC_REVERSE_VX_THRESHOLD_MPS and bvx < -OMNI_REVERSE_GOV_START_MPS:
+                excess = -bvx - OMNI_REVERSE_GOV_START_MPS
+                tgt_vx = min(0.0, tgt_vx + excess * OMNI_REVERSE_GOV_GAIN)
+            dvx = max(-OMNI_VX_SLEW_PER_TICK, min(OMNI_VX_SLEW_PER_TICK, tgt_vx - self._omni_cmd_vx))
+            self._omni_cmd_vx += dvx
+
             self._omni_bvx_ema = (1.0 - OMNI_VEL_EMA_ALPHA) * self._omni_bvx_ema + OMNI_VEL_EMA_ALPHA * bvx
             self._omni_bvy_ema = (1.0 - OMNI_VEL_EMA_ALPHA) * self._omni_bvy_ema + OMNI_VEL_EMA_ALPHA * bvy
-            self._omni_bridge_active = False
-            self._omni_bridge_ticks = 0
-            self._omni_bridge_settle_ticks = 0
             self._set_gait_state("WALK")
-            return eff_vx, eff_vy, eff_vyaw, eff_mode, "loco_manip", self._skill_phase_hz("loco_manip")
+            return self._omni_cmd_vx, tgt_vy, tgt_vyaw, eff_mode, "loco_manip", self._skill_phase_hz("loco_manip")
+        self._clear_loco_to_omni_bridge()
+        self._omni_cmd_vx = 0.0
 
         # Phase-immune momentum bridge when leaving loco_manip (S/Q/E) toward locomotion (W or stand)
         if self.has_loco_manip_policy and not sprint and not crouch and skill is None and not in_run_flow:
@@ -1441,12 +1727,25 @@ class DualPolicyCerebellumRunner:
                     and self._omni_bridge_settle_ticks >= OMNI_TO_LOCO_SETTLE_TICKS
                 )
                 if not bridge_done:
-                    if com_height_m < OMNI_TO_LOCO_MIN_HEIGHT_M or up_z < OMNI_TO_LOCO_UP_Z_MIN:
-                        self._set_gait_state("STAND")
-                        return 0.0, 0.0, 0.0, "stand", "loco_manip", self._skill_phase_hz("loco_manip")
-                    self._set_gait_state("WALK" if wants_move else "STAND")
-                    return eff_vx, eff_vy, eff_vyaw, eff_mode, "loco_manip", self._skill_phase_hz("loco_manip")
+                    self._set_gait_state("STAND")
+                    return 0.0, 0.0, 0.0, "stand", "loco_manip", self._skill_phase_hz("loco_manip")
                 self._clear_omni_bridge()
+                if wants_move and eff_vx > 0.02:
+                    self._omni_exit_walk_ramp_active = True
+                    self._omni_exit_walk_ramp_ticks = 0
+
+        loco_vx = safe_walk_vx
+        if self._omni_exit_walk_ramp_active:
+            if wants_move and loco_vx > 0.02 and not sprint and not in_run_flow:
+                self._omni_exit_walk_ramp_ticks += 1
+                ramp_u = min(1.0, self._omni_exit_walk_ramp_ticks / float(OMNI_EXIT_WALK_RAMP_TICKS))
+                loco_vx *= ramp_u
+                if self._omni_exit_walk_ramp_ticks >= OMNI_EXIT_WALK_RAMP_TICKS:
+                    self._omni_exit_walk_ramp_active = False
+                    self._omni_exit_walk_ramp_ticks = 0
+            else:
+                self._omni_exit_walk_ramp_active = False
+                self._omni_exit_walk_ramp_ticks = 0
 
         if not self.has_run_policy:
             if self._gait_state in ("SPRINT_GATHER", "RUN", "RUN_DECEL", "STOP_BRAKE", "STANDUP", "STAND_HOLD"):
@@ -1454,15 +1753,11 @@ class DualPolicyCerebellumRunner:
             else:
                 self._set_gait_state("WALK" if wants_move else "STAND")
             hz = self.run_phase_hz if skill == "run" else self.walk_phase_hz
-            return eff_vx, eff_vy, eff_vyaw, eff_mode, skill, hz
+            return loco_vx, eff_vy, eff_vyaw, eff_mode, skill, hz
 
         if skill == "run" and (not sprint) and self._gait_state not in ("SPRINT_GATHER", "RUN", "RUN_DECEL", "STOP_BRAKE"):
             self._set_gait_state("RUN" if wants_move else "STAND")
             return eff_vx, eff_vy, eff_vyaw, eff_mode, "run", self.run_phase_hz
-
-        pitch_rate = float(qvel[4]) if qvel.size >= 5 else 0.0
-        yaw_rate = float(qvel[5]) if qvel.size >= 6 else 0.0
-        speed_xy = math.hypot(float(qvel[0]), float(qvel[1])) if qvel.size >= 2 else 0.0
 
         wants_sprint = (
             bool(sprint)
@@ -1470,6 +1765,7 @@ class DualPolicyCerebellumRunner:
             and (eff_vx > 0.02)
             and (self._derate_level == DerateLevel.NORMAL)
             and (not self._stand_hold_active)
+            and (not sprint_blocked)
         )
 
         if self._gait_state in ("STANDUP", "STAND_HOLD"):
@@ -1482,25 +1778,25 @@ class DualPolicyCerebellumRunner:
                 self._sprint_run_ticks = 0
             elif wants_move:
                 self._set_gait_state("WALK")
-                return eff_vx, eff_vy, eff_vyaw, eff_mode, skill, self.walk_phase_hz
+                return loco_vx, eff_vy, eff_vyaw, eff_mode, skill, self.walk_phase_hz
             else:
-                return eff_vx, eff_vy, eff_vyaw, eff_mode, skill, self.walk_phase_hz
+                return loco_vx, eff_vy, eff_vyaw, eff_mode, skill, self.walk_phase_hz
         elif self._gait_state == "WALK":
             if wants_sprint:
                 self._set_gait_state("SPRINT_GATHER")
                 self._sprint_gather_ticks = 0
             elif not wants_move:
                 self._set_gait_state("STAND")
-                return eff_vx, eff_vy, eff_vyaw, eff_mode, skill, self.walk_phase_hz
+                return loco_vx, eff_vy, eff_vyaw, eff_mode, skill, self.walk_phase_hz
             else:
-                return eff_vx, eff_vy, eff_vyaw, eff_mode, skill, self.walk_phase_hz
+                return loco_vx, eff_vy, eff_vyaw, eff_mode, skill, self.walk_phase_hz
 
         # 2) SPRINT_GATHER: 22-28 ticks stand gather on walk actor before aerial run launch
         if self._gait_state == "SPRINT_GATHER":
             if not wants_sprint:
                 self._sprint_gather_ticks = 0
                 self._set_gait_state("WALK" if wants_move else "STAND")
-                return eff_vx, eff_vy, eff_vyaw, eff_mode, skill, self.walk_phase_hz
+                return loco_vx, eff_vy, eff_vyaw, eff_mode, skill, self.walk_phase_hz
             self._sprint_gather_ticks += 1
             gather_done = (self._sprint_gather_ticks >= SPRINT_GATHER_MAX_TICKS) or (
                 self._sprint_gather_ticks >= SPRINT_GATHER_MIN_TICKS
@@ -1533,21 +1829,30 @@ class DualPolicyCerebellumRunner:
         # 4) RUN_DECEL: cyclic-clock braking while speed_xy > 0.15 m/s + smooth WALK handoff when W held & bvx < 0.48
         if self._gait_state in ("RUN_DECEL", "STOP_BRAKE"):
             self._run_stop_ticks += 1
+            normal_to_walk = (
+                self._run_stop_ticks >= RUN_TO_WALK_MIN_TICKS
+                and bvx < RUN_TO_WALK_HANDOFF_BVX_MPS
+                and abs(yaw_rate) <= RUN_TO_WALK_YAW_RATE_MAX_RAD_S
+                and up_z >= RUN_TO_WALK_UP_Z_MIN
+            )
+            fallback_to_walk = (
+                self._sprint_fallback_cooldown_ticks > 0
+                and self._run_stop_ticks >= SPRINT_FALLBACK_DECEL_MIN_TICKS
+                and bvx < SPRINT_FALLBACK_DECEL_MAX_BVX_MPS
+                and up_z >= SPRINT_FALLBACK_DECEL_MIN_UP_Z
+            )
             if (
                 wants_move
                 and eff_vx > 0.02
                 and (not wants_sprint)
                 and (not self._stand_hold_active)
                 and (not crouch)
-                and self._run_stop_ticks >= RUN_TO_WALK_MIN_TICKS
-                and bvx < RUN_TO_WALK_HANDOFF_BVX_MPS
-                and abs(yaw_rate) <= RUN_TO_WALK_YAW_RATE_MAX_RAD_S
-                and up_z >= RUN_TO_WALK_UP_Z_MIN
+                and (normal_to_walk or fallback_to_walk)
             ):
                 self._run_stop_ticks = 0
                 self._run_stop_settle_ticks = 0
                 self._set_gait_state("WALK")
-                return eff_vx, eff_vy, eff_vyaw, eff_mode, "locomotion", self.walk_phase_hz
+                return safe_walk_vx, eff_vy, eff_vyaw, eff_mode, "locomotion", self.walk_phase_hz
 
             settled_now = (
                 speed_xy <= RUN_STOP_SPEED_MAX_MPS
@@ -1577,29 +1882,380 @@ class DualPolicyCerebellumRunner:
                 if wants_move:
                     self._set_gait_state("WALK")
                     next_slot = self.preferred_omni_skill(eff_vx, eff_vy) if skill is None else skill
-                    return eff_vx, eff_vy, eff_vyaw, eff_mode, next_slot, self._skill_phase_hz(next_slot)
+                    if next_slot == "loco_manip":
+                        self._omni_cmd_vx = 0.0
+                        tgt_vx, tgt_vy, tgt_vyaw = _clamp_omni_command(eff_vx, eff_vy, eff_vyaw)
+                        dvx = max(-OMNI_VX_SLEW_PER_TICK, min(OMNI_VX_SLEW_PER_TICK, tgt_vx - self._omni_cmd_vx))
+                        self._omni_cmd_vx += dvx
+                        return self._omni_cmd_vx, tgt_vy, tgt_vyaw, eff_mode, next_slot, self._skill_phase_hz(next_slot)
+                    return safe_walk_vx, eff_vy, eff_vyaw, eff_mode, next_slot, self._skill_phase_hz(next_slot)
                 self._set_gait_state("STAND")
                 return 0.0, 0.0, 0.0, "stand", "locomotion", self.walk_phase_hz
 
             self._run_decel_cyclic_clock_active = bool(speed_xy > RUN_DECEL_CYCLIC_SPEED_MPS)
             return 0.0, 0.0, 0.0, "stand", "run", self.run_phase_hz
 
-        return eff_vx, eff_vy, eff_vyaw, eff_mode, skill, self.walk_phase_hz
+        return loco_vx, eff_vy, eff_vyaw, eff_mode, skill, self.walk_phase_hz
+
+    def _clear_stuck_window(self) -> None:
+        self._stuck_up_z_window.clear()
+        self._stuck_com_h_window.clear()
+
+    def _reset_standup_supervisor_state(self, *, reset_retries: bool) -> None:
+        self._standup_settled_ticks = 0
+        self._standup_attempt_ticks = 0
+        self._standup_unfold_active = False
+        self._standup_unfold_ticks = 0
+        self._standup_unfold_targets = np.zeros(6, dtype=np.float32)
+        self._standup_in_calm_hold = False
+        self._unstick_ticks_remaining = 0
+        self._unstick_reflex_active_this_tick = False
+        self._clear_stuck_window()
+        if reset_retries:
+            self._standup_retry_count = 0
+            self._unstick_roll_sign = 1.0
+
+    def _clamp_to_joint_rom(self, targets: np.ndarray) -> np.ndarray:
+        arr = np.asarray(targets, dtype=np.float32).copy()
+        nonfinite = ~np.isfinite(arr)
+        if np.any(nonfinite):
+            arr[nonfinite] = self._neutral[nonfinite]
+        arr = np.clip(arr, self._cmd_lo, self._cmd_hi)
+        arr = np.clip(arr, self._hard_lo, self._hard_hi).astype(np.float32)
+        arr[V3_BEAK_AXIS] = 0.0
+        return arr
+
+    @staticmethod
+    def _has_foot_contact(sensors: Mapping[str, Any]) -> bool:
+        if "left_sole_force_n" in sensors or "right_sole_force_n" in sensors:
+            lf = float(sensors.get("left_sole_force_n", 0.0))
+            rf = float(sensors.get("right_sole_force_n", 0.0))
+            return (
+                (math.isfinite(lf) and lf > STANDUP_EXIT_FOOT_FORCE_THRESHOLD_N)
+                or (math.isfinite(rf) and rf > STANDUP_EXIT_FOOT_FORCE_THRESHOLD_N)
+            )
+        if "foot_load" in sensors:
+            fl = np.asarray(sensors["foot_load"], dtype=np.float32).reshape(-1)
+            if fl.size >= 2:
+                return (
+                    (math.isfinite(float(fl[0])) and float(fl[0]) > STANDUP_EXIT_FOOT_FORCE_THRESHOLD_N)
+                    or (math.isfinite(float(fl[1])) and float(fl[1]) > STANDUP_EXIT_FOOT_FORCE_THRESHOLD_N)
+                )
+        fc = np.asarray(sensors.get("foot_contact", (1.0, 1.0)), dtype=np.float32).reshape(-1)
+        if fc.size >= 2:
+            return bool(float(fc[0]) > 0.5 or float(fc[1]) > 0.5)
+        return False
+
+    def _update_standup_supervisor_pre_step(
+        self,
+        sensors: Mapping[str, Any],
+        *,
+        mode_override: str | None,
+        requested_skill: str | None = None,
+        motion_requested: bool = False,
+    ) -> None:
+        qpos = np.asarray(sensors["qpos"], dtype=np.float64)
+        qvel = np.asarray(sensors["qvel"], dtype=np.float64)
+        _, qx, qy, _ = map(float, qpos[3:7])
+        up_z = 1.0 - 2.0 * (qx * qx + qy * qy)
+        com_h = float(sensors.get("com_height_m", self.safety.nominal_com_height_m))
+        speed_xy = math.hypot(float(qvel[0]), float(qvel[1])) if qvel.size >= 2 else 0.0
+        eff_req_skill = requested_skill if requested_skill is not None else self._requested_skill
+        will_handoff_to_other_skill = (mode_override != "standup") and (eff_req_skill != "standup")
+        extero_valid = float(sensors.get("extero_valid", 1.0))
+        support_slope_deg, support_plane_rms_m = _local_support_plane_slope(
+            sensors.get("height_scan"),
+            extero_valid,
+        )
+        steep_slope_static_hold = (
+            (not motion_requested)
+            and (support_slope_deg >= STANDUP_STEEP_SLOPE_HOLD_DEG)
+            and (support_plane_rms_m <= STANDUP_STEEP_SLOPE_MAX_PLANE_RMS_M)
+        )
+
+        if motion_requested:
+            self._standup_hold_until_motion = False
+        if not self._standup_active:
+            self._ticks_since_standup_exit += 1
+
+        # Auto-StandUp latch (exact parity with Rust v3_policy.rs).
+        if (
+            self._auto_standup_enabled
+            and (not self._standup_active)
+            and mode_override != "standup"
+        ):
+            if up_z < self.safety.auto_standup_up_z_threshold:
+                self._fall_ticks += 1
+                if self._fall_ticks >= self.safety.auto_standup_trigger_ticks:
+                    reactive_refall = (
+                        self._ticks_since_standup_exit <= STANDUP_REACTIVE_REFALL_WINDOW_TICKS
+                        and (not motion_requested)
+                    )
+                    self._standup_active = True
+                    self._reset_standup_supervisor_state(reset_retries=True)
+                    if reactive_refall:
+                        self._standup_hold_until_motion = True
+                    self._stand_hold_active = False
+                    self._crouch_active = False
+                    self._reset_gait_handoff(state="STANDUP")
+                    c = self.controller
+                    c.standup_risen = False
+                    c.standup_init_z = float(qpos[2])
+                    c.hb_high_streak = 0
+                    c.hb_unloaded_after_rise = False
+                    c.hb_low_streak = 0
+            else:
+                self._fall_ticks = 0
+
+        static_standup_hold = (not motion_requested) and (
+            self._standup_hold_until_motion or steep_slope_static_hold
+        )
+
+        # Stricter StandUp exit gate + Closed-Loop Stuck-Recovery Reflex Supervisor.
+        if self._standup_active:
+            if self._unstick_ticks_remaining == 0:
+                up_ok = up_z >= self.safety.standup_recovery_up_z
+                com_ok = math.isfinite(com_h) and com_h >= STANDUP_EXIT_MIN_COM_HEIGHT_M
+                foot_ok = (not self._require_foot_contact_for_standup_exit) or self._has_foot_contact(sensors)
+                speed_ok = math.isfinite(speed_xy) and speed_xy <= STANDUP_EXIT_MAX_SPEED_XY_MPS
+                unfold_up_floor = max(0.82, float(self.safety.standup_recovery_up_z) - 0.07)
+                unfold_stable = (up_z >= unfold_up_floor) and com_ok and foot_ok
+                upper_q = np.asarray(qpos[7:12], dtype=np.float64) if qpos.size >= 12 else np.zeros(5, dtype=np.float64)
+                max_upper_q = float(np.max(np.abs(upper_q[np.isfinite(upper_q)]))) if np.any(np.isfinite(upper_q)) else 0.0
+                last_u = np.asarray(self.controller.last_targets[:5], dtype=np.float64)
+                max_last_u_cmd = float(np.max(np.abs(last_u[np.isfinite(last_u)]))) if np.any(np.isfinite(last_u)) else 0.0
+                upper_already_neutral = (
+                    max_upper_q <= STANDUP_EXIT_MAX_UPPER_RAD
+                    and max_last_u_cmd <= STANDUP_UNFOLD_CMD_DONE_RAD
+                )
+
+                if self._standup_unfold_active:
+                    self._standup_in_calm_hold = False
+                    if (not will_handoff_to_other_skill) or (not unfold_stable):
+                        self._standup_unfold_active = False
+                        self._standup_unfold_ticks = 0
+                        self._standup_unfold_targets = np.zeros(6, dtype=np.float32)
+                        self._standup_settled_ticks = 0
+                    else:
+                        for i in range(5):
+                            cur = float(self._standup_unfold_targets[i])
+                            nxt = cur - max(-STANDUP_UNFOLD_RATE_RAD, min(STANDUP_UNFOLD_RATE_RAD, cur))
+                            nxt = max(float(self._cmd_lo[i]), min(float(self._cmd_hi[i]), nxt))
+                            nxt = max(float(self._hard_lo[i]), min(float(self._hard_hi[i]), nxt))
+                            self._standup_unfold_targets[i] = np.float32(nxt)
+                        self._standup_unfold_targets[V3_BEAK_AXIS] = np.float32(0.0)
+                        self._standup_unfold_ticks += 1
+                        max_u_cmd = float(np.max(np.abs(self._standup_unfold_targets[:5])))
+                        if max_u_cmd <= STANDUP_UNFOLD_CMD_DONE_RAD and (
+                            max_upper_q <= STANDUP_EXIT_MAX_UPPER_RAD
+                            or self._standup_unfold_ticks >= STANDUP_UNFOLD_MAX_TICKS
+                        ):
+                            self._standup_active = False
+                            self._fall_ticks = 0
+                            self._ticks_since_standup_exit = 0
+                            self._reset_standup_supervisor_state(reset_retries=True)
+                            self.controller.history = None
+                elif up_ok and com_ok and foot_ok and speed_ok:
+                    unfold_start_ticks = min(STANDUP_UNFOLD_START_TICKS, int(self.safety.standup_settle_ticks))
+                    if will_handoff_to_other_skill and static_standup_hold:
+                        hold_cap = max(0, unfold_start_ticks - 1)
+                        self._standup_settled_ticks = min(self._standup_settled_ticks + 1, hold_cap)
+                        if self._standup_settled_ticks >= hold_cap:
+                            self._standup_in_calm_hold = True
+                    else:
+                        self._standup_in_calm_hold = False
+                        self._standup_settled_ticks += 1
+                        if will_handoff_to_other_skill:
+                            if upper_already_neutral:
+                                if self._standup_settled_ticks >= self.safety.standup_settle_ticks:
+                                    self._standup_active = False
+                                    self._fall_ticks = 0
+                                    self._ticks_since_standup_exit = 0
+                                    self._reset_standup_supervisor_state(reset_retries=True)
+                                    self.controller.history = None
+                            elif self._standup_settled_ticks >= unfold_start_ticks:
+                                clamped = self._clamp_to_joint_rom(self.controller.last_targets)
+                                self._standup_unfold_targets = clamped[:6].astype(np.float32).copy()
+                                for i in range(5):
+                                    cur = float(self._standup_unfold_targets[i])
+                                    nxt = cur - max(-STANDUP_UNFOLD_RATE_RAD, min(STANDUP_UNFOLD_RATE_RAD, cur))
+                                    nxt = max(float(self._cmd_lo[i]), min(float(self._cmd_hi[i]), nxt))
+                                    nxt = max(float(self._hard_lo[i]), min(float(self._hard_hi[i]), nxt))
+                                    self._standup_unfold_targets[i] = np.float32(nxt)
+                                self._standup_unfold_targets[V3_BEAK_AXIS] = np.float32(0.0)
+                                self._standup_unfold_active = True
+                                self._standup_unfold_ticks = 1
+                                max_u_cmd = float(np.max(np.abs(self._standup_unfold_targets[:5])))
+                                if (
+                                    max_u_cmd <= STANDUP_UNFOLD_CMD_DONE_RAD
+                                    and max_upper_q <= STANDUP_EXIT_MAX_UPPER_RAD
+                                ):
+                                    self._standup_active = False
+                                    self._fall_ticks = 0
+                                    self._ticks_since_standup_exit = 0
+                                    self._reset_standup_supervisor_state(reset_retries=True)
+                                    self.controller.history = None
+                        elif self._standup_settled_ticks >= self.safety.standup_settle_ticks:
+                            self._standup_active = False
+                            self._fall_ticks = 0
+                            self._ticks_since_standup_exit = 0
+                            self._reset_standup_supervisor_state(reset_retries=True)
+                else:
+                    if up_z < 0.85 or (not com_ok):
+                        self._standup_in_calm_hold = False
+                    self._standup_settled_ticks = 0
+
+                holding_static_upright = (
+                    (up_ok and com_ok and foot_ok and speed_ok and static_standup_hold)
+                    or (self._standup_in_calm_hold and up_z >= 0.85 and com_ok and static_standup_hold)
+                )
+                if (
+                    self._standup_active
+                    and (not self._standup_unfold_active)
+                    and (not holding_static_upright)
+                ):
+                    self._standup_attempt_ticks += 1
+                    self._stuck_up_z_window.append(float(up_z))
+                    self._stuck_com_h_window.append(float(com_h) if math.isfinite(com_h) else 0.0)
+
+                    if (
+                        self._standup_attempt_ticks >= STUCK_TRIGGER_ATTEMPT_TICKS
+                        and len(self._stuck_up_z_window) >= STUCK_WINDOW_TICKS
+                        and len(self._stuck_com_h_window) >= STUCK_WINDOW_TICKS
+                    ):
+                        max_up = max(self._stuck_up_z_window)
+                        min_up = min(self._stuck_up_z_window)
+                        up_span = max_up - min_up
+                        ch_span = max(self._stuck_com_h_window) - min(self._stuck_com_h_window)
+                        fast_stagnation_stuck = (
+                            up_z < STUCK_TRIGGER_MAX_UP_Z
+                            and up_span < STUCK_TRIGGER_MAX_UP_Z_SPAN
+                            and ch_span < STUCK_TRIGGER_MAX_COM_H_SPAN_M
+                        )
+                        hard_timeout_stuck = (
+                            self._standup_attempt_ticks >= STUCK_HARD_TIMEOUT_TICKS
+                            and max_up < STUCK_HARD_MAX_UP_Z
+                        )
+                        wedged_stagnation_stuck = (
+                            self._standup_attempt_ticks >= STUCK_WEDGED_ATTEMPT_TICKS
+                            and ((not up_ok) or (not com_ok) or (not foot_ok))
+                            and up_span < STUCK_WEDGED_MAX_UP_Z_SPAN
+                            and ch_span < STUCK_WEDGED_MAX_COM_H_SPAN_M
+                        )
+                        if fast_stagnation_stuck or hard_timeout_stuck or wedged_stagnation_stuck:
+                            self._unstick_ticks_remaining = UNSTICK_REFLEX_TICKS
+                            self._standup_settled_ticks = 0
+                            self._unstick_start_targets = self._clamp_to_joint_rom(
+                                self.controller.last_targets
+                            )
+            else:
+                self._standup_settled_ticks = 0
+
+        self._unstick_reflex_active_this_tick = bool(
+            self._standup_active and self._unstick_ticks_remaining > 0
+        )
+        c = self.controller
+        c.standup_active = self._standup_active
+        c.standup_settled_ticks = self._standup_settled_ticks
+        c.fall_ticks = self._fall_ticks
+
+    def _compute_unstick_reflex_targets(self) -> np.ndarray:
+        """Exact 1:1 parity with Rust `GooseDualPolicyController::compute_unstick_reflex_targets`."""
+        k = max(0, UNSTICK_REFLEX_TICKS - self._unstick_ticks_remaining)
+        roll_sign = 1.0 if self._unstick_roll_sign >= 0.0 else -1.0
+
+        p1_r_hr = float(np.clip(0.45 * roll_sign, -0.18, 0.35))
+        p1_l_hr = float(np.clip(0.45 * roll_sign, -0.35, 0.18))
+        phase1 = np.array(
+            [
+                0.0, -0.35, -0.20, -0.35, 0.0, 0.0,
+                0.0, p1_r_hr, -0.35, 0.55, -0.25, 0.0,
+                0.0, p1_l_hr, 0.35, -0.55, 0.25, 0.0,
+            ],
+            dtype=np.float32,
+        )
+        if roll_sign >= 0.0:
+            phase2 = np.array(
+                [
+                    0.0, -0.35, -0.20, -0.35, 0.0, 0.0,
+                    0.15, 0.35, -1.25, 1.35, -0.45, 0.25,
+                    0.35, 0.18, 0.05, -0.15, 0.10, 0.25,
+                ],
+                dtype=np.float32,
+            )
+        else:
+            phase2 = np.array(
+                [
+                    0.0, -0.35, -0.20, -0.35, 0.0, 0.0,
+                    -0.35, -0.18, -0.05, 0.15, -0.10, -0.25,
+                    -0.15, -0.35, 1.25, -1.35, 0.45, -0.25,
+                ],
+                dtype=np.float32,
+            )
+
+        if k == UNSTICK_PHASE1_TICKS:
+            self._unstick_phase2_start_targets = self._clamp_to_joint_rom(
+                self.controller.last_targets
+            )
+
+        if k < UNSTICK_PHASE1_TICKS:
+            start_pose = self._unstick_start_targets
+            goal_pose = phase1
+            phase_step = k
+        else:
+            start_pose = self._unstick_phase2_start_targets
+            goal_pose = phase2
+            phase_step = k - UNSTICK_PHASE1_TICKS
+
+        frac = min(1.0, max(0.0, (phase_step + 1) / float(UNSTICK_PHASE1_TICKS)))
+        alpha = np.float32(0.5 * (1.0 - math.cos(math.pi * frac)))
+        desired = start_pose + alpha * (goal_pose - start_pose)
+
+        slew_lim = max(0.02, float(self.safety.max_target_delta_rad))
+        last = np.asarray(self.controller.last_targets, dtype=np.float32)
+        step = np.clip(desired - last, -slew_lim, slew_lim)
+        out = last + step
+        out = np.clip(out, self._cmd_lo, self._cmd_hi)
+        out = np.clip(out, self._hard_lo, self._hard_hi).astype(np.float32)
+        out[V3_BEAK_AXIS] = 0.0
+        return out
+
+    def _finish_standup_supervisor_post_step(self, tel: V3Telemetry) -> None:
+        if self._unstick_reflex_active_this_tick:
+            self._unstick_ticks_remaining = max(0, self._unstick_ticks_remaining - 1)
+            if self._unstick_ticks_remaining == 0:
+                # On reflex exit (1 -> 0): clear 4x64 proprio history, reset attempt timer &
+                # stuck rolling window, increment retry counter, and flip lateral roll sign.
+                self.controller.history = None
+                self._standup_attempt_ticks = 0
+                self._clear_stuck_window()
+                self._standup_retry_count += 1
+                self._unstick_roll_sign = -self._unstick_roll_sign
+
+        c = self.controller
+        c.standup_active = self._standup_active
+        c.standup_settled_ticks = self._standup_settled_ticks
+        c.fall_ticks = self._fall_ticks
+        tel.auto_standup_active = bool(self._standup_active)
+        tel.fallen = bool(self._fall_ticks >= self.safety.auto_standup_trigger_ticks)
 
     def trigger_standup(self) -> None:
         """Engage latched StandUp recovery mode; strictly preempts any active goal, stand-hold, or sprint."""
         self._stand_hold_active = False
         self._crouch_active = False
         self._run_decel_cyclic_clock_active = False
+        was_active = self._standup_active
+        self._standup_active = True
+        self._reset_standup_supervisor_state(reset_retries=False)
         c = self.controller
-        if not c.standup_active:
-            c.standup_active = True
-            c.standup_settled_ticks = 0
-            c.standup_risen = False
-            c.standup_init_z = None
-            c.hb_high_streak = 0
-            c.hb_low_streak = 0
-            c.hb_unloaded_after_rise = False
+        c.standup_active = True
+        c.standup_settled_ticks = 0
+        c.standup_risen = False
+        c.standup_init_z = None
+        c.hb_high_streak = 0
+        c.hb_low_streak = 0
+        c.hb_unloaded_after_rise = False
+        if not was_active:
             self.events.append(
                 {
                     "tick": c.tick_count,
@@ -1955,6 +2611,25 @@ class DualPolicyCerebellumRunner:
     def _route_policy(self, obs_458: np.ndarray) -> np.ndarray:
         mode = self._mode_from_obs(obs_458)
 
+        if self._unstick_reflex_active_this_tick:
+            targets = self._compute_unstick_reflex_targets()
+            self._last_run_decel_cyclic_clock = False
+            effective_slot = "standup"
+            if self._prev_policy_slot is not None and effective_slot != self._prev_policy_slot:
+                self.events.append(
+                    {
+                        "tick": self.controller.tick_count,
+                        "event": "policy_switch",
+                        "from": self._prev_policy_slot,
+                        "to": effective_slot,
+                        "mode": "standup",
+                    }
+                )
+            self._prev_policy_slot = effective_slot
+            self.active_policy_slot = effective_slot
+            self.last_routed_mode = "standup"
+            return targets
+
         # Strict Preemption Invariant: standup ALWAYS outranks every other skill.
         # Under SAFE_HOLD / HOLD derate, force neutral stand/locomotion routing (never pickup/jump).
         if mode == "standup" or self.controller.standup_active:
@@ -2011,6 +2686,14 @@ class DualPolicyCerebellumRunner:
         else:
             raw_targets = self._neutral_hold_targets.copy()
             effective_slot = "neutral_hold"
+
+        if (
+            self.controller.standup_active
+            and self._standup_unfold_active
+            and (not self._unstick_reflex_active_this_tick)
+        ):
+            raw_targets = np.asarray(raw_targets, dtype=np.float32).copy()
+            raw_targets[:6] = self._standup_unfold_targets
 
         if self._prev_policy_slot is not None and effective_slot != self._prev_policy_slot:
             self.events.append(
@@ -2202,6 +2885,8 @@ class DualPolicyCerebellumRunner:
         tel.extra["goal_status"] = self._goal_status.value
         tel.extra["hold_reason"] = self._hold_reason
         tel.extra["lease_remaining_s"] = self.lease_remaining_s
+        tel.extra["standup_retry_count"] = int(self._standup_retry_count)
+        tel.extra["unstick_reflex_active"] = bool(self._unstick_reflex_active_this_tick)
         if self._pickup_phase is not None:
             tel.extra["pickup_phase"] = self._pickup_phase.value
 
@@ -2383,6 +3068,18 @@ class DualPolicyCerebellumRunner:
                 clamp_torso_pitch=(target_torso_pitch_rad is not None),
             )
 
+        motion_req = (
+            abs(eff_vx) >= STANDUP_MOTION_CMD_EPS
+            or abs(eff_vy) >= STANDUP_MOTION_CMD_EPS
+            or abs(eff_vyaw) >= STANDUP_MOTION_CMD_EPS
+        )
+        self._update_standup_supervisor_pre_step(
+            sensors,
+            mode_override=eff_mode,
+            requested_skill=skill,
+            motion_requested=motion_req,
+        )
+
         eff_vx, eff_vy, eff_vyaw, eff_mode, routed_skill, eff_phase_hz = self._resolve_gait_handoff(
             sensors,
             eff_vx=eff_vx,
@@ -2428,7 +3125,12 @@ class DualPolicyCerebellumRunner:
 
         prev_targets = self.controller.last_targets.copy()
         prev_override = self._step_skill_override
+        saved_auto = self.controller.auto_standup_enabled
         self._step_skill_override = routed_skill
+        self.controller.auto_standup_enabled = False
+        self.controller.standup_active = self._standup_active
+        if self._standup_active:
+            self.controller.standup_settled_ticks = -1
         try:
             targets, tel = self.controller.step_velocity(
                 sensors,
@@ -2442,8 +3144,10 @@ class DualPolicyCerebellumRunner:
                 phase_hz_override=eff_phase_hz,
             )
         finally:
+            self.controller.auto_standup_enabled = saved_auto
             self._step_skill_override = prev_override
 
+        self._finish_standup_supervisor_post_step(tel)
         self._post_step_update(sensors, tel, prev_targets=prev_targets, beak_cmd=eff_upper[5])
         return targets, tel
 
@@ -2476,6 +3180,17 @@ class DualPolicyCerebellumRunner:
             if skill not in OPTIONAL_SKILL_RELATIVE_PATHS:
                 raise ValueError(f"Unknown V3 skill slot {skill!r}; registered: {self.registered_skills}")
 
+        wp_motion_req = (
+            math.hypot(float(dx_local), float(dy_local)) >= self.safety.vla_arrival_tol_m
+            or abs(float(dyaw_local)) >= self.safety.vla_yaw_tol_rad
+        )
+        self._update_standup_supervisor_pre_step(
+            sensors,
+            mode_override=None,
+            requested_skill=skill,
+            motion_requested=wp_motion_req,
+        )
+
         eff_upper = tuple(float(v) for v in upper_6dof)
         eff_h = target_com_height
         if self._safe_hold_active or self._derate_level == DerateLevel.HOLD:
@@ -2498,9 +3213,14 @@ class DualPolicyCerebellumRunner:
 
         prev_targets = self.controller.last_targets.copy()
         prev_override = self._step_skill_override
+        saved_auto = self.controller.auto_standup_enabled
         self._step_skill_override = skill
         eff_phase_hz = self._skill_phase_hz(skill or self._requested_skill)
         self._active_phase_hz = float(eff_phase_hz)
+        self.controller.auto_standup_enabled = False
+        self.controller.standup_active = self._standup_active
+        if self._standup_active:
+            self.controller.standup_settled_ticks = -1
         try:
             if self._safe_hold_active or self._derate_level == DerateLevel.HOLD:
                 targets, tel = self.controller._step_internal(
@@ -2552,8 +3272,10 @@ class DualPolicyCerebellumRunner:
                     phase_hz_override=eff_phase_hz,
                 )
         finally:
+            self.controller.auto_standup_enabled = saved_auto
             self._step_skill_override = prev_override
 
+        self._finish_standup_supervisor_post_step(tel)
         self._post_step_update(sensors, tel, prev_targets=prev_targets, beak_cmd=eff_upper[5])
         tel.extra["upper_layer"] = "RUA"
         return targets, tel

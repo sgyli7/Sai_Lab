@@ -1,0 +1,20 @@
+[package]
+name = "soil_gpu_minigame"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+default = ["bevy_plugin"]
+bevy_plugin = ["dep:bevy"]
+
+[dependencies]
+bevy = { workspace = true, optional = true }
+bytemuck = { version = "=1.25.2", features = ["derive"] }
+common_minigame.workspace = true
+naga = "=30.0.2"
+serde.workspace = true
+soil_sim_minigame.workspace = true
+thiserror.workspace = true
+wgpu = "=30.0.2"

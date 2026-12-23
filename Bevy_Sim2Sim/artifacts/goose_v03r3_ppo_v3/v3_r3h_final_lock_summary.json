@@ -1,0 +1,110 @@
+{
+  "schema": "goose-v03r3-v3-colab-pack-v1",
+  "worker": "v3_r3h_final_lock",
+  "tier": "L4",
+  "stop_all_sessions": false,
+  "all_jobs_ok": true,
+  "timed_out": false,
+  "elapsed_s": 3963.77,
+  "hardware": {
+    "gpu_name": "NVIDIA L4",
+    "gpu_mem_total_mb": 23034.0,
+    "gpu_mem_free_mb": 22564.0,
+    "gpu_mem_used_mb": 0.0,
+    "cpu_count": 12,
+    "ram_total_mb": 54229.0,
+    "ram_avail_mb": 52754.0
+  },
+  "bootstrap": {
+    "arch": "x86_64",
+    "python": "3.12.3",
+    "cuda_available": true,
+    "gpu_name": "NVIDIA L4",
+    "gpu_count": 1,
+    "torch": "2.9.1+cu128",
+    "mujoco": "3.15.0",
+    "mujoco_warp": "3.15.0",
+    "warp": "1.15.0",
+    "rsl_rl_lib": "5.0.1",
+    "onnx": "1.24.0",
+    "onnxruntime": "1.32.0"
+  },
+  "effective_max_concurrent": 3,
+  "telemetry": {
+    "samples": 82,
+    "gpu_name": "NVIDIA L4",
+    "mem_total_mb": 23034.0,
+    "peak_mem_used_mb": 13365.0,
+    "peak_mem_used_gb": 13.05,
+    "mean_mem_used_mb": 10537.8,
+    "peak_gpu_util_pct": 100.0,
+    "mean_gpu_util_pct": 92.7
+  },
+  "jobs": {
+    "standup_v3_r3d_neutral": {
+      "name": "standup_v3_r3d_neutral",
+      "status": "ok",
+      "remote_rc": 0,
+      "slot": 2,
+      "elapsed_s": 2326.97,
+      "output_dir": "/home/sai/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v3/standup/standup_v3_r3d_neutral",
+      "mirror_output_dir": "/mnt/s/Works/Sai_Labs/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v3/standup/standup_v3_r3d_neutral",
+      "mirrored_files": 29,
+      "checkpoints_downloaded": true,
+      "checkpoint_warning": null
+    },
+    "loco_v3_r3h_s17_stair_slope": {
+      "name": "loco_v3_r3h_s17_stair_slope",
+      "status": "ok",
+      "remote_rc": 0,
+      "slot": 0,
+      "elapsed_s": 3505.61,
+      "output_dir": "/home/sai/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v3/locomotion/loco_v3_r3h_s17_stair_slope",
+      "mirror_output_dir": "/mnt/s/Works/Sai_Labs/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v3/locomotion/loco_v3_r3h_s17_stair_slope",
+      "mirrored_files": 39,
+      "checkpoints_downloaded": true,
+      "checkpoint_warning": null
+    },
+    "loco_v3_r3h_s42_stair_slope": {
+      "name": "loco_v3_r3h_s42_stair_slope",
+      "status": "ok",
+      "remote_rc": 0,
+      "slot": 1,
+      "elapsed_s": 3498.07,
+      "output_dir": "/home/sai/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v3/locomotion/loco_v3_r3h_s42_stair_slope",
+      "mirror_output_dir": "/mnt/s/Works/Sai_Labs/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v3/locomotion/loco_v3_r3h_s42_stair_slope",
+      "mirrored_files": 39,
+      "checkpoints_downloaded": true,
+      "checkpoint_warning": null
+    }
+  },
+  "stop": {
+    "stopped": true,
+    "sessions_after_stop": {
+      "count": 0,
+      "sessions": [],
+      "parsed": [],
+      "raw": "[colab] No active sessions found on server."
+    },
+    "usage_before": {
+      "balance_cu": 2422.69,
+      "usage_rate_cu_hr": 0.0,
+      "active_assignments": 0,
+      "raw": "Current balance: 2422.69 compute units\nUsage rate: 0.00/hr\nActive assignments: 0"
+    },
+    "usage_after": {
+      "balance_cu": 2419.83,
+      "usage_rate_cu_hr": 0.0,
+      "active_assignments": 0,
+      "raw": "Current balance: 2419.83 compute units\nUsage rate: 0.00/hr\nActive assignments: 0"
+    },
+    "cu_spent": 2.8600000000001273
+  },
+  "post_sessions": {
+    "count": 0,
+    "sessions": [],
+    "parsed": [],
+    "raw": "[colab] No active sessions found on server."
+  },
+  "balance_cu": 2419.83
+}

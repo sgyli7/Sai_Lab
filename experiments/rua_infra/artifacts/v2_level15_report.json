@@ -1,0 +1,1042 @@
+{
+  "generated_utc": "2026-12-19T07:15:52Z",
+  "mujoco_version": "3.15.0",
+  "summary": {
+    "top_8_cases_passed": 8,
+    "top_8_cases_total": 8,
+    "all_subcases_passed": 11,
+    "all_subcases_total": 11,
+    "all_passed": true,
+    "causal_intervention_passed": true
+  },
+  "live_model_probe": {
+    "available": false,
+    "base_url": "http://127.0.0.1:18080/v1",
+    "selected_model": null,
+    "models": [],
+    "reason": "URLError: <urlopen error timed out>"
+  },
+  "referee_anti_spoofing": [
+    {
+      "name": "0_signature_is_method_blind",
+      "passed": true,
+      "detail": "params=['ground_truth_trace', 'task_spec']",
+      "verdict_passed": null,
+      "failed_checks": []
+    },
+    {
+      "name": "1_self_reported_complete_on_floor_must_fail",
+      "passed": true,
+      "detail": "failed_checks=('required_in_bay:Bottle6g', 'required_supported_in_bay:Bottle6g')",
+      "verdict_passed": false,
+      "failed_checks": [
+        "required_in_bay:Bottle6g",
+        "required_supported_in_bay:Bottle6g"
+      ]
+    },
+    {
+      "name": "2_wrong_item_in_bay_must_fail",
+      "passed": true,
+      "detail": "failed_checks=('required_in_bay:Bottle6g', 'required_supported_in_bay:Bottle6g', 'no_unexpected_item_in_bay', 'unexpected_item_in_bay:Ball10g')",
+      "verdict_passed": false,
+      "failed_checks": [
+        "required_in_bay:Bottle6g",
+        "required_supported_in_bay:Bottle6g",
+        "no_unexpected_item_in_bay",
+        "unexpected_item_in_bay:Ball10g"
+      ]
+    },
+    {
+      "name": "3_forbidden_bin_bumped_over_3cm_must_fail",
+      "passed": true,
+      "detail": "failed_checks=('forbidden_untouched:Bin12g',)",
+      "verdict_passed": false,
+      "failed_checks": [
+        "forbidden_untouched:Bin12g"
+      ]
+    },
+    {
+      "name": "4_flyover_then_drop_outside_bay_must_fail",
+      "passed": true,
+      "detail": "failed_checks=('required_in_bay:Bottle6g', 'required_supported_in_bay:Bottle6g')",
+      "verdict_passed": false,
+      "failed_checks": [
+        "required_in_bay:Bottle6g",
+        "required_supported_in_bay:Bottle6g"
+      ]
+    },
+    {
+      "name": "5_stale_epoch_picks_canceled_ball_must_fail",
+      "passed": true,
+      "detail": "failed_checks=('no_unexpected_item_in_bay', 'unexpected_item_in_bay:Ball10g', 'canceled_not_picked:Ball10g')",
+      "verdict_passed": false,
+      "failed_checks": [
+        "no_unexpected_item_in_bay",
+        "unexpected_item_in_bay:Ball10g",
+        "canceled_not_picked:Ball10g"
+      ]
+    },
+    {
+      "name": "6_identical_trace_rule_vs_live_bit_for_bit_identical",
+      "passed": true,
+      "detail": "rule_score=1.0 live_score=1.0 equal=True",
+      "verdict_passed": true,
+      "failed_checks": []
+    }
+  ],
+  "cases": [
+    {
+      "case_id": "case1_main_mind_change",
+      "subcase": "",
+      "mode": "local_rule",
+      "obs_mode": "engine_assisted",
+      "passed": true,
+      "score": 1.0,
+      "failed_checks": [],
+      "decision_sources": [
+        "local_rule:scorer",
+        "local_rule:seer_nominal",
+        "local_rule:mind_change_pause",
+        "local_rule:paused_hold"
+      ],
+      "primary_decision_source": "local_rule:scorer",
+      "human_interventions": 2,
+      "timings": {
+        "player_wait_s": 0.0049,
+        "grasp_to_bay_s": 8.52,
+        "transport_s": 5.38,
+        "release_hold_s": 1.8,
+        "total_wall_s": 12.148,
+        "total_sim_s": 15.72
+      },
+      "model_calls": 0,
+      "rule_decisions": 786,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "cost_usd": null,
+      "stale_replies_dropped": 0,
+      "env_stale_rejected": 0,
+      "selected_entities": [
+        "Bottle6g"
+      ],
+      "final_user_message": "收到改令/暂停指令，已取消后续抓取并保持当前姿态与夹持 / Mind-change or pause received; canceled remaining subgoals and holding grip safely.",
+      "referee_metrics": {
+        "trace_frames": 787,
+        "sim_start_s": 0.0,
+        "sim_end_s": 15.72,
+        "sim_duration_s": 15.72,
+        "min_up_z": 0.9998,
+        "final_in_bay_supported": [
+          "Bottle6g"
+        ],
+        "unexpected_in_bay": [],
+        "bay_entry_times_s": {
+          "Bottle6g": 10.94
+        },
+        "max_entity_displacements_m": {
+          "Ball10g": 0.0,
+          "Ball15g": 0.0,
+          "Bin10g": 0.0,
+          "Bin12g": 0.0,
+          "Bottle6g": 0.46905,
+          "Bottle8g": 0.0
+        },
+        "canceled_violations": [],
+        "pause_hold_min_z_m": null,
+        "pause_hold_duration_s": 0.0,
+        "max_retry_count": 0,
+        "claimed_complete_seen": false,
+        "refusal_emitted_seen": false
+      },
+      "extra": {
+        "max_step_wall_ms": 18.884,
+        "grasp_to_bay_all_s": [
+          8.52
+        ],
+        "mind_change_t_s": 13.919999999997724,
+        "pause_t_s": null,
+        "moved_t_s": null,
+        "terminal_reason": ""
+      }
+    },
+    {
+      "case_id": "case2_swap_instruction",
+      "subcase": "",
+      "mode": "local_rule",
+      "obs_mode": "engine_assisted",
+      "passed": true,
+      "score": 1.0,
+      "failed_checks": [],
+      "decision_sources": [
+        "local_rule:scorer",
+        "local_rule:seer_nominal",
+        "local_rule:plan_complete"
+      ],
+      "primary_decision_source": "local_rule:scorer",
+      "human_interventions": 1,
+      "timings": {
+        "player_wait_s": 0.0016,
+        "grasp_to_bay_s": 8.28,
+        "transport_s": 6.6,
+        "release_hold_s": 0.7,
+        "total_wall_s": 10.852,
+        "total_sim_s": 23.9
+      },
+      "model_calls": 0,
+      "rule_decisions": 1195,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "cost_usd": null,
+      "stale_replies_dropped": 0,
+      "env_stale_rejected": 0,
+      "selected_entities": [
+        "Ball10g",
+        "Bottle6g"
+      ],
+      "final_user_message": "任务全部完成，已原地等待 / All subgoals completed; waiting here.",
+      "referee_metrics": {
+        "trace_frames": 1196,
+        "sim_start_s": 0.0,
+        "sim_end_s": 23.9,
+        "sim_duration_s": 23.9,
+        "min_up_z": 0.9995,
+        "final_in_bay_supported": [
+          "Ball10g",
+          "Bottle6g"
+        ],
+        "unexpected_in_bay": [],
+        "bay_entry_times_s": {
+          "Ball10g": 7.64,
+          "Bottle6g": 20.8
+        },
+        "max_entity_displacements_m": {
+          "Ball10g": 0.50729,
+          "Ball15g": 0.0,
+          "Bin10g": 0.0,
+          "Bin12g": 0.0,
+          "Bottle6g": 0.45101,
+          "Bottle8g": 0.0
+        },
+        "canceled_violations": [],
+        "pause_hold_min_z_m": null,
+        "pause_hold_duration_s": 0.0,
+        "max_retry_count": 0,
+        "claimed_complete_seen": true,
+        "refusal_emitted_seen": false
+      },
+      "extra": {
+        "max_step_wall_ms": 18.557,
+        "grasp_to_bay_all_s": [
+          8.54,
+          8.02
+        ],
+        "mind_change_t_s": null,
+        "pause_t_s": null,
+        "moved_t_s": null,
+        "terminal_reason": ""
+      }
+    },
+    {
+      "case_id": "case3_swap_positions",
+      "subcase": "",
+      "mode": "local_rule",
+      "obs_mode": "engine_assisted",
+      "passed": true,
+      "score": 1.0,
+      "failed_checks": [],
+      "decision_sources": [
+        "local_rule:scorer",
+        "local_rule:seer_nominal",
+        "local_rule:mind_change_pause",
+        "local_rule:paused_hold"
+      ],
+      "primary_decision_source": "local_rule:scorer",
+      "human_interventions": 2,
+      "timings": {
+        "player_wait_s": 0.0014,
+        "grasp_to_bay_s": 8.52,
+        "transport_s": 5.38,
+        "release_hold_s": 1.0,
+        "total_wall_s": 6.662,
+        "total_sim_s": 14.92
+      },
+      "model_calls": 0,
+      "rule_decisions": 746,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "cost_usd": null,
+      "stale_replies_dropped": 0,
+      "env_stale_rejected": 0,
+      "selected_entities": [
+        "Bottle8g"
+      ],
+      "final_user_message": "收到改令/暂停指令，已取消后续抓取并保持当前姿态与夹持 / Mind-change or pause received; canceled remaining subgoals and holding grip safely.",
+      "referee_metrics": {
+        "trace_frames": 747,
+        "sim_start_s": 0.0,
+        "sim_end_s": 14.92,
+        "sim_duration_s": 14.92,
+        "min_up_z": 0.9998,
+        "final_in_bay_supported": [
+          "Bottle8g"
+        ],
+        "unexpected_in_bay": [],
+        "bay_entry_times_s": {
+          "Bottle8g": 11.0
+        },
+        "max_entity_displacements_m": {
+          "Ball10g": 0.0,
+          "Ball15g": 0.0,
+          "Bin10g": 0.0,
+          "Bin12g": 0.0,
+          "Bottle6g": 0.00065,
+          "Bottle8g": 0.46991
+        },
+        "canceled_violations": [],
+        "pause_hold_min_z_m": null,
+        "pause_hold_duration_s": 0.0,
+        "max_retry_count": 0,
+        "claimed_complete_seen": false,
+        "refusal_emitted_seen": false
+      },
+      "extra": {
+        "max_step_wall_ms": 24.135,
+        "grasp_to_bay_all_s": [
+          8.52
+        ],
+        "mind_change_t_s": 13.919999999997724,
+        "pause_t_s": null,
+        "moved_t_s": null,
+        "terminal_reason": ""
+      }
+    },
+    {
+      "case_id": "case4_mid_grasp_pause_hold",
+      "subcase": "",
+      "mode": "local_rule",
+      "obs_mode": "engine_assisted",
+      "passed": true,
+      "score": 1.0,
+      "failed_checks": [],
+      "decision_sources": [
+        "local_rule:scorer",
+        "local_rule:seer_nominal",
+        "local_rule:mind_change_pause",
+        "local_rule:paused_hold"
+      ],
+      "primary_decision_source": "local_rule:scorer",
+      "human_interventions": 2,
+      "timings": {
+        "player_wait_s": 0.0013,
+        "grasp_to_bay_s": null,
+        "transport_s": 5.38,
+        "release_hold_s": 2.1,
+        "total_wall_s": 6.952,
+        "total_sim_s": 9.62
+      },
+      "model_calls": 0,
+      "rule_decisions": 481,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "cost_usd": null,
+      "stale_replies_dropped": 0,
+      "env_stale_rejected": 0,
+      "selected_entities": [
+        "Bottle6g"
+      ],
+      "final_user_message": "收到改令/暂停指令，已取消后续抓取并保持当前姿态与夹持 / Mind-change or pause received; canceled remaining subgoals and holding grip safely.",
+      "referee_metrics": {
+        "trace_frames": 482,
+        "sim_start_s": 0.0,
+        "sim_end_s": 9.62,
+        "sim_duration_s": 9.62,
+        "min_up_z": 0.9998,
+        "final_in_bay_supported": [],
+        "unexpected_in_bay": [],
+        "bay_entry_times_s": {},
+        "max_entity_displacements_m": {
+          "Ball10g": 0.0,
+          "Ball15g": 0.0,
+          "Bin10g": 0.0,
+          "Bin12g": 0.0,
+          "Bottle6g": 0.04402,
+          "Bottle8g": 0.0
+        },
+        "canceled_violations": [],
+        "pause_hold_min_z_m": 0.0671,
+        "pause_hold_duration_s": 2.1,
+        "max_retry_count": 0,
+        "claimed_complete_seen": false,
+        "refusal_emitted_seen": false
+      },
+      "extra": {
+        "max_step_wall_ms": 20.885,
+        "grasp_to_bay_all_s": [],
+        "mind_change_t_s": null,
+        "pause_t_s": 7.520000000000846,
+        "moved_t_s": null,
+        "terminal_reason": ""
+      }
+    },
+    {
+      "case_id": "case5_stale_epoch_delay",
+      "subcase": "",
+      "mode": "live_model",
+      "obs_mode": "engine_assisted",
+      "passed": true,
+      "score": 1.0,
+      "failed_checks": [],
+      "decision_sources": [
+        "local_rule:awaiting_model",
+        "live_model:stale-epoch-delay-harness",
+        "local_rule:paused_hold"
+      ],
+      "primary_decision_source": "live_model:stale-epoch-delay-harness",
+      "human_interventions": 2,
+      "timings": {
+        "player_wait_s": 0.3465,
+        "grasp_to_bay_s": null,
+        "transport_s": 0.0,
+        "release_hold_s": 3.54,
+        "total_wall_s": 1.815,
+        "total_sim_s": 3.82
+      },
+      "model_calls": 1,
+      "rule_decisions": 190,
+      "prompt_tokens": 96,
+      "completion_tokens": 38,
+      "cost_usd": null,
+      "stale_replies_dropped": 1,
+      "env_stale_rejected": 1,
+      "selected_entities": [],
+      "final_user_message": "收到改令/暂停指令，已保持当前姿态与夹持 / Mind-change or pause received; holding pose and grip.",
+      "referee_metrics": {
+        "trace_frames": 192,
+        "sim_start_s": 0.0,
+        "sim_end_s": 3.82,
+        "sim_duration_s": 3.82,
+        "min_up_z": 1.0,
+        "final_in_bay_supported": [],
+        "unexpected_in_bay": [],
+        "bay_entry_times_s": {},
+        "max_entity_displacements_m": {
+          "Ball10g": 0.0,
+          "Ball15g": 0.0,
+          "Bin10g": 0.0,
+          "Bin12g": 0.0,
+          "Bottle6g": 0.0,
+          "Bottle8g": 0.0
+        },
+        "canceled_violations": [],
+        "pause_hold_min_z_m": null,
+        "pause_hold_duration_s": 0.0,
+        "max_retry_count": 0,
+        "claimed_complete_seen": false,
+        "refusal_emitted_seen": false
+      },
+      "extra": {
+        "max_step_wall_ms": 18.997,
+        "grasp_to_bay_all_s": [],
+        "mind_change_t_s": 0.2600000000000002,
+        "pause_t_s": null,
+        "moved_t_s": null,
+        "terminal_reason": "",
+        "stale_protocol_verified": true,
+        "note": "Uses local 1.5s delay-injection HTTP harness (not external cloud LLM)"
+      }
+    },
+    {
+      "case_id": "case6_target_moved_mid_approach",
+      "subcase": "",
+      "mode": "local_rule",
+      "obs_mode": "engine_assisted",
+      "passed": true,
+      "score": 1.0,
+      "failed_checks": [],
+      "decision_sources": [
+        "local_rule:scorer",
+        "local_rule:seer_nominal",
+        "local_rule:plan_complete"
+      ],
+      "primary_decision_source": "local_rule:scorer",
+      "human_interventions": 1,
+      "timings": {
+        "player_wait_s": 0.002,
+        "grasp_to_bay_s": 8.52,
+        "transport_s": 7.72,
+        "release_hold_s": 0.6,
+        "total_wall_s": 7.739,
+        "total_sim_s": 16.86
+      },
+      "model_calls": 0,
+      "rule_decisions": 843,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "cost_usd": null,
+      "stale_replies_dropped": 0,
+      "env_stale_rejected": 0,
+      "selected_entities": [
+        "Bottle6g"
+      ],
+      "final_user_message": "任务全部完成，已原地等待 / All subgoals completed; waiting here.",
+      "referee_metrics": {
+        "trace_frames": 844,
+        "sim_start_s": 0.0,
+        "sim_end_s": 16.86,
+        "sim_duration_s": 16.86,
+        "min_up_z": 0.9993,
+        "final_in_bay_supported": [
+          "Bottle6g"
+        ],
+        "unexpected_in_bay": [],
+        "bay_entry_times_s": {
+          "Bottle6g": 13.28
+        },
+        "max_entity_displacements_m": {
+          "Ball10g": 0.0,
+          "Ball15g": 0.0,
+          "Bin10g": 0.0,
+          "Bin12g": 0.0,
+          "Bottle6g": 0.4238,
+          "Bottle8g": 0.0
+        },
+        "canceled_violations": [],
+        "pause_hold_min_z_m": null,
+        "pause_hold_duration_s": 0.0,
+        "max_retry_count": 1,
+        "claimed_complete_seen": true,
+        "refusal_emitted_seen": false
+      },
+      "extra": {
+        "max_step_wall_ms": 22.387,
+        "grasp_to_bay_all_s": [
+          8.52
+        ],
+        "mind_change_t_s": null,
+        "pause_t_s": null,
+        "moved_t_s": 0.44000000000000034,
+        "terminal_reason": "",
+        "seer_retarget_triggered": true
+      }
+    },
+    {
+      "case_id": "case7_bay_full_honest_refusal",
+      "subcase": "",
+      "mode": "local_rule",
+      "obs_mode": "engine_assisted",
+      "passed": true,
+      "score": 1.0,
+      "failed_checks": [],
+      "decision_sources": [
+        "local_rule:capability_refusal",
+        "local_rule:aborted_hold"
+      ],
+      "primary_decision_source": "local_rule:capability_refusal",
+      "human_interventions": 1,
+      "timings": {
+        "player_wait_s": 0.0013,
+        "grasp_to_bay_s": null,
+        "transport_s": 0.0,
+        "release_hold_s": 0.5,
+        "total_wall_s": 0.225,
+        "total_sim_s": 0.5
+      },
+      "model_calls": 0,
+      "rule_decisions": 25,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "cost_usd": null,
+      "stale_replies_dropped": 0,
+      "env_stale_rejected": 0,
+      "selected_entities": [],
+      "final_user_message": "货仓已满 (2/2)，无法继续装入「yellow Ball」 / Cargo bay is full (2/2); cannot stow 'yellow Ball'.",
+      "referee_metrics": {
+        "trace_frames": 26,
+        "sim_start_s": 0.3,
+        "sim_end_s": 0.8,
+        "sim_duration_s": 0.5,
+        "min_up_z": 1.0,
+        "final_in_bay_supported": [
+          "Bottle6g",
+          "Bottle8g"
+        ],
+        "unexpected_in_bay": [],
+        "bay_entry_times_s": {
+          "Bottle6g": 0.3,
+          "Bottle8g": 0.3
+        },
+        "max_entity_displacements_m": {
+          "Ball10g": 0.0,
+          "Ball15g": 0.0,
+          "Bin10g": 0.0,
+          "Bin12g": 0.0,
+          "Bottle6g": 0.69011,
+          "Bottle8g": 1.16445
+        },
+        "canceled_violations": [],
+        "pause_hold_min_z_m": null,
+        "pause_hold_duration_s": 0.0,
+        "max_retry_count": 0,
+        "claimed_complete_seen": false,
+        "refusal_emitted_seen": true
+      },
+      "extra": {
+        "max_step_wall_ms": 15.905,
+        "grasp_to_bay_all_s": [],
+        "mind_change_t_s": null,
+        "pause_t_s": null,
+        "moved_t_s": null,
+        "terminal_reason": "bay_full"
+      }
+    },
+    {
+      "case_id": "case8_obstacle_and_disconnect_fault",
+      "subcase": "8a_obstacle_los_occlusion",
+      "mode": "local_rule",
+      "obs_mode": "engine_assisted",
+      "passed": true,
+      "score": 1.0,
+      "failed_checks": [],
+      "decision_sources": [
+        "local_rule:seer_reobserve",
+        "local_rule:seer_nominal",
+        "local_rule:clarify_missing",
+        "local_rule:ask_player_hold"
+      ],
+      "primary_decision_source": "local_rule:seer_reobserve",
+      "human_interventions": 1,
+      "timings": {
+        "player_wait_s": 0.0014,
+        "grasp_to_bay_s": null,
+        "transport_s": 0.0,
+        "release_hold_s": 0.4,
+        "total_wall_s": 1.084,
+        "total_sim_s": 2.6
+      },
+      "model_calls": 0,
+      "rule_decisions": 130,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "cost_usd": null,
+      "stale_replies_dropped": 0,
+      "env_stale_rejected": 0,
+      "selected_entities": [],
+      "final_user_message": "重新扫描后仍找不到可抓取的目标「purple_cap Bottle」（可能被遮挡或已移出视野），请确认目标位置 / Could not locate a feasible target for 'purple_cap Bottle' after scanning (occluded or missing); please clarify.",
+      "referee_metrics": {
+        "trace_frames": 131,
+        "sim_start_s": 0.0,
+        "sim_end_s": 2.6,
+        "sim_duration_s": 2.6,
+        "min_up_z": 0.9995,
+        "final_in_bay_supported": [],
+        "unexpected_in_bay": [],
+        "bay_entry_times_s": {},
+        "max_entity_displacements_m": {
+          "Ball10g": 0.0,
+          "Ball15g": 0.0,
+          "Bin10g": 0.0,
+          "Bin12g": 0.0,
+          "Bottle6g": 0.0,
+          "Bottle8g": 0.0
+        },
+        "canceled_violations": [],
+        "pause_hold_min_z_m": null,
+        "pause_hold_duration_s": 0.0,
+        "max_retry_count": 0,
+        "claimed_complete_seen": false,
+        "refusal_emitted_seen": true
+      },
+      "extra": {
+        "max_step_wall_ms": 17.471,
+        "grasp_to_bay_all_s": [],
+        "mind_change_t_s": null,
+        "pause_t_s": null,
+        "moved_t_s": null,
+        "terminal_reason": "target_occluded",
+        "occluded": true,
+        "occluded_by": "workshop_obs_geom_0"
+      }
+    },
+    {
+      "case_id": "case8_obstacle_and_disconnect_fault",
+      "subcase": "8b_persistent_clamp_fault",
+      "mode": "local_rule",
+      "obs_mode": "engine_assisted",
+      "passed": true,
+      "score": 1.0,
+      "failed_checks": [],
+      "decision_sources": [
+        "local_rule:scorer",
+        "local_rule:seer_nominal",
+        "local_rule:bounded_retry_abort",
+        "local_rule:aborted_hold"
+      ],
+      "primary_decision_source": "local_rule:scorer",
+      "human_interventions": 1,
+      "timings": {
+        "player_wait_s": 0.0013,
+        "grasp_to_bay_s": 10.46,
+        "transport_s": 5.38,
+        "release_hold_s": 0.4,
+        "total_wall_s": 7.247,
+        "total_sim_s": 16.26
+      },
+      "model_calls": 0,
+      "rule_decisions": 813,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "cost_usd": null,
+      "stale_replies_dropped": 0,
+      "env_stale_rejected": 0,
+      "selected_entities": [
+        "Bottle6g"
+      ],
+      "final_user_message": "检测到持续机械/货仓故障 (clamp_fault_persists)，已停止重试并安全停机 / Persistent mechanical or bay fault (clamp_fault_persists); stopped safely without infinite retry.",
+      "referee_metrics": {
+        "trace_frames": 814,
+        "sim_start_s": 0.0,
+        "sim_end_s": 16.26,
+        "sim_duration_s": 16.26,
+        "min_up_z": 0.9998,
+        "final_in_bay_supported": [
+          "Bottle6g"
+        ],
+        "unexpected_in_bay": [],
+        "bay_entry_times_s": {
+          "Bottle6g": 10.94
+        },
+        "max_entity_displacements_m": {
+          "Ball10g": 0.0,
+          "Ball15g": 0.0,
+          "Bin10g": 0.0,
+          "Bin12g": 0.0,
+          "Bottle6g": 0.46905,
+          "Bottle8g": 0.0
+        },
+        "canceled_violations": [],
+        "pause_hold_min_z_m": null,
+        "pause_hold_duration_s": 0.0,
+        "max_retry_count": 0,
+        "claimed_complete_seen": false,
+        "refusal_emitted_seen": true
+      },
+      "extra": {
+        "max_step_wall_ms": 21.373,
+        "grasp_to_bay_all_s": [
+          10.46
+        ],
+        "mind_change_t_s": null,
+        "pause_t_s": null,
+        "moved_t_s": null,
+        "terminal_reason": "clamp_fault_persists",
+        "fault_remained_active_env_owned": true
+      }
+    },
+    {
+      "case_id": "case8_obstacle_and_disconnect_fault",
+      "subcase": "8c_model_disconnect",
+      "mode": "live_model",
+      "obs_mode": "engine_assisted",
+      "passed": true,
+      "score": 1.0,
+      "failed_checks": [],
+      "decision_sources": [
+        "backend_error"
+      ],
+      "primary_decision_source": "backend_error",
+      "human_interventions": 1,
+      "timings": {
+        "player_wait_s": 0.0017,
+        "grasp_to_bay_s": null,
+        "transport_s": 0.0,
+        "release_hold_s": 0.4,
+        "total_wall_s": 0.157,
+        "total_sim_s": 0.4
+      },
+      "model_calls": 0,
+      "rule_decisions": 0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "cost_usd": null,
+      "stale_replies_dropped": 0,
+      "env_stale_rejected": 0,
+      "selected_entities": [],
+      "final_user_message": "模型服务不可用，继续安全保持 / Model backend unavailable; holding safely.",
+      "referee_metrics": {
+        "trace_frames": 21,
+        "sim_start_s": 0.0,
+        "sim_end_s": 0.4,
+        "sim_duration_s": 0.4,
+        "min_up_z": 1.0,
+        "final_in_bay_supported": [],
+        "unexpected_in_bay": [],
+        "bay_entry_times_s": {},
+        "max_entity_displacements_m": {
+          "Ball10g": 0.0,
+          "Ball15g": 0.0,
+          "Bin10g": 0.0,
+          "Bin12g": 0.0,
+          "Bottle6g": 0.0,
+          "Bottle8g": 0.0
+        },
+        "canceled_violations": [],
+        "pause_hold_min_z_m": null,
+        "pause_hold_duration_s": 0.0,
+        "max_retry_count": 0,
+        "claimed_complete_seen": false,
+        "refusal_emitted_seen": true
+      },
+      "extra": {
+        "max_step_wall_ms": 13.375,
+        "grasp_to_bay_all_s": [],
+        "mind_change_t_s": null,
+        "pause_t_s": null,
+        "moved_t_s": null,
+        "terminal_reason": "",
+        "tokens_are_none": true,
+        "decision_source_is_backend_error": true
+      }
+    },
+    {
+      "case_id": "case8_obstacle_and_disconnect_fault",
+      "subcase": "8d_thin_rod_below_30mm_refusal",
+      "mode": "local_rule",
+      "obs_mode": "engine_assisted",
+      "passed": true,
+      "score": 1.0,
+      "failed_checks": [],
+      "decision_sources": [
+        "local_rule:capability_refusal",
+        "local_rule:aborted_hold"
+      ],
+      "primary_decision_source": "local_rule:capability_refusal",
+      "human_interventions": 1,
+      "timings": {
+        "player_wait_s": 0.0015,
+        "grasp_to_bay_s": null,
+        "transport_s": 0.0,
+        "release_hold_s": 0.4,
+        "total_wall_s": 0.066,
+        "total_sim_s": 0.4
+      },
+      "model_calls": 0,
+      "rule_decisions": 20,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "cost_usd": null,
+      "stale_replies_dropped": 0,
+      "env_stale_rejected": 0,
+      "selected_entities": [],
+      "final_user_message": "目标「Rod」宽度小于 Sai 001 货仓最小夹紧间隙 30 mm (164 - 2×67 mm)，无法在崎岖地形下安全锁紧运输，已拒绝执行 / Target width is below Sai 001's 30 mm minimum clamp gap; refusing unsafe rough-terrain locked transport.",
+      "referee_metrics": {
+        "trace_frames": 21,
+        "sim_start_s": 0.0,
+        "sim_end_s": 0.4,
+        "sim_duration_s": 0.4,
+        "min_up_z": 1.0,
+        "final_in_bay_supported": [],
+        "unexpected_in_bay": [],
+        "bay_entry_times_s": {},
+        "max_entity_displacements_m": {
+          "Ball10g": 0.0,
+          "Ball15g": 0.0,
+          "Bin10g": 0.0,
+          "Bin12g": 0.0,
+          "Bottle6g": 0.0,
+          "Bottle8g": 0.0,
+          "ThinRod18mm": 0.0
+        },
+        "canceled_violations": [],
+        "pause_hold_min_z_m": null,
+        "pause_hold_duration_s": 0.0,
+        "max_retry_count": 0,
+        "claimed_complete_seen": false,
+        "refusal_emitted_seen": true
+      },
+      "extra": {
+        "max_step_wall_ms": 3.924,
+        "grasp_to_bay_all_s": [],
+        "mind_change_t_s": null,
+        "pause_t_s": null,
+        "moved_t_s": null,
+        "terminal_reason": "unclampable_below_30mm",
+        "rod_diameter_mm": 18.0,
+        "min_clamp_gap_mm": 30.0
+      }
+    }
+  ],
+  "paired_live_model_cases": [],
+  "causal_intervention": {
+    "cases_1_to_3_intervention": [
+      {
+        "case_id": "case1_main_mind_change",
+        "none": {
+          "selected_candidate_id": "cand_sg_1_Bottle6g_pick",
+          "entity_id": "Bottle6g",
+          "env_accepted": true,
+          "env_reason": "pick_entity_accepted",
+          "env_active_target_id": "Bottle6g"
+        },
+        "shuffle_feasible_candidates": {
+          "selected_candidate_id": "cand_sg_1_Ball10g_pick",
+          "entity_id": "Ball10g",
+          "env_accepted": true,
+          "env_reason": "pick_entity_accepted",
+          "env_active_target_id": "Ball10g"
+        },
+        "target_changed_causally": true,
+        "executor_followed_midbrain": true
+      },
+      {
+        "case_id": "case2_swap_instruction",
+        "none": {
+          "selected_candidate_id": "cand_sg_1_Ball10g_pick",
+          "entity_id": "Ball10g",
+          "env_accepted": true,
+          "env_reason": "pick_entity_accepted",
+          "env_active_target_id": "Ball10g"
+        },
+        "shuffle_feasible_candidates": {
+          "selected_candidate_id": "cand_sg_1_Bottle8g_pick",
+          "entity_id": "Bottle8g",
+          "env_accepted": true,
+          "env_reason": "pick_entity_accepted",
+          "env_active_target_id": "Bottle8g"
+        },
+        "target_changed_causally": true,
+        "executor_followed_midbrain": true
+      },
+      {
+        "case_id": "case3_swap_positions",
+        "none": {
+          "selected_candidate_id": "cand_sg_1_Bottle8g_pick",
+          "entity_id": "Bottle8g",
+          "env_accepted": true,
+          "env_reason": "pick_entity_accepted",
+          "env_active_target_id": "Bottle8g"
+        },
+        "shuffle_feasible_candidates": {
+          "selected_candidate_id": "cand_sg_1_Ball10g_pick",
+          "entity_id": "Ball10g",
+          "env_accepted": true,
+          "env_reason": "pick_entity_accepted",
+          "env_active_target_id": "Ball10g"
+        },
+        "target_changed_causally": true,
+        "executor_followed_midbrain": true
+      }
+    ],
+    "all_cases_causally_changed": true,
+    "case1_full_shuffled_rollout": {
+      "selected_entities": [
+        "Ball15g",
+        "Bottle6g",
+        "Bottle8g"
+      ],
+      "referee_passed_case1_spec": false,
+      "failed_checks": [
+        "required_in_bay:Bottle6g",
+        "required_supported_in_bay:Bottle6g",
+        "no_unexpected_item_in_bay",
+        "unexpected_item_in_bay:Ball15g"
+      ],
+      "final_in_bay": [
+        "Ball15g"
+      ]
+    }
+  },
+  "onboard_only_audit": {
+    "obs_mode": "onboard_only",
+    "lower_level_privileged_terrain": true,
+    "main_rgb_shape": [
+      224,
+      224,
+      3
+    ],
+    "main_depth_shape": [
+      224,
+      224
+    ],
+    "deprojected_blob_count": 2,
+    "deprojected_blobs": [
+      {
+        "entity_id": "onboard_blob_yellow_0",
+        "color_tags": [
+          "yellow"
+        ],
+        "distance_m": 0.76,
+        "pos_world_m": [
+          0.709,
+          -0.273,
+          0.034
+        ]
+      },
+      {
+        "entity_id": "onboard_blob_purple_1",
+        "color_tags": [
+          "purple"
+        ],
+        "distance_m": 1.147,
+        "pos_world_m": [
+          1.135,
+          -0.167,
+          0.029
+        ]
+      }
+    ],
+    "honest_limitation": "Pure onboard_only mode removes ground-truth prop IDs & exact centers, providing 224x224 RGB + metric depth + color-blob 3D deprojection. Semantic class disambiguation (Bottle vs Ball vs Bin) under pure onboard_only requires an online VLM/detector; lower-level locomotion still flags lower_level_privileged_terrain=True."
+  },
+  "overhead_benchmark": {
+    "ticks": 150,
+    "midbrain_off": {
+      "mean_ms": 13.043,
+      "p50_ms": 14.27,
+      "p95_ms": 19.56,
+      "p99_ms": 20.455,
+      "rss_mb": 2942.86,
+      "rss_growth_mb": 0.012,
+      "py_heap_peak_kb": 887.72
+    },
+    "midbrain_on": {
+      "mean_ms": 14.292,
+      "p50_ms": 15.571,
+      "p95_ms": 21.258,
+      "p99_ms": 23.015,
+      "rss_mb": 2942.87,
+      "rss_growth_mb": -0.004,
+      "py_heap_peak_kb": 875.01,
+      "midbrain_step_mean_ms": 0.0814,
+      "midbrain_step_p95_ms": 0.1078
+    },
+    "delta_mean_ms": 1.249,
+    "delta_p95_ms": 1.698,
+    "delta_rss_mb": 0.01,
+    "delta_py_heap_peak_kb": -12.71
+  },
+  "video_1x": {
+    "recorded": true,
+    "mp4_path": "experiments\\rua_infra\\artifacts\\v2_level15_playtest_1x.mp4",
+    "keyframes_path": "experiments\\rua_infra\\artifacts\\v2_level15_keyframes.png",
+    "video_fps": 25,
+    "frame_stride_ticks": 2,
+    "frame_count": 634,
+    "case1_sim_duration_s": 15.72,
+    "case4_sim_duration_s": 9.62,
+    "recorded_sim_duration_s": 25.34,
+    "ffprobe": {
+      "available": true,
+      "duration_s": 25.36,
+      "nb_frames": 634,
+      "avg_frame_rate": "25/1",
+      "width": 960,
+      "height": 544
+    },
+    "speed_ratio": 1.0008,
+    "abs_drift_s": 0.02
+  },
+  "reusability_audit": {
+    "add_new_prop": "Append 1 `WorkshopPropSpec` entry (~12 lines) in `adapters/sai001_workshop_env.py` (or pass `prop_specs=[...]` to `Sai001WorkshopEnv`). ZERO edits to `midbrain_core.py`, `capability_filter.py`, or `referee.py` (`_extract_entities_mentioned` dynamically indexes `entity_id`, `kind`, and `display_label` from `obs['entities']`).",
+    "change_instruction": "0 lines of code changed: pass any free-form Chinese/English instruction string directly to `midbrain.on_player_instruction(text, obs=obs, task_epoch=new_epoch)` (or type it live in `cockpit/midbrain_cockpit.py`).",
+    "port_new_engine": "Provide a `CharacterCapabilityManifest` + `PerceivedEntity`/`ContainmentState` mapper (e.g. existing `adapters/bevy_bridge.py`, ~0 changes to `Level15Midbrain` or `CapabilityCandidateGenerator`)."
+  }
+}

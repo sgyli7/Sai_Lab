@@ -32,13 +32,39 @@ TIER_NAMES: tuple[str, ...] = (
     "tier2_arbitrary_3d_gentle",
     "tier3_arbitrary_3d_complex",
 )
+FIXTURE_VARIANTS: tuple[str, ...] = ("v1", "r2", "r3e")
+R3E_CATEGORY_NAMES: tuple[str, ...] = V3_TERRAIN_CATEGORIES + ("slope_15deg_wide",)
 DEFAULT_FIXTURES_PATH = v3_artifacts_root() / "standup" / "standup_fixtures_v3.npz"
 DEFAULT_EVAL_FIXTURES_PATH = v3_artifacts_root() / "standup" / "standup_eval_fixtures_v3.npz"
+
+# R2 focused drop zones: step/curb edges, steep 15-20 deg slopes, and trench/cobble/clutter lips
+R2_STEP_EDGE_ZONES: dict[str, tuple[tuple[float, float], ...]] = {
+    "curbs_dropoffs": ((0.28, 0.0), (0.36, 0.25), (1.14, 0.0), (1.22, -0.25), (2.08, 0.0)),
+    "stairs_varied": ((0.22, 0.0), (0.52, 0.15), (0.82, -0.15), (1.12, 0.0), (1.42, 0.0)),
+}
+R2_STEEP_SLOPE_ZONES: tuple[tuple[float, float], ...] = (
+    (0.70, 0.0),
+    (1.05, 0.0),
+    (1.05, 0.35),
+    (2.15, 0.0),
+    (2.40, -0.25),
+    (0.95, 1.38),
+)
+R2_TRENCH_COBBLE_CLUTTER_CATS: tuple[str, ...] = ("gaps_trenches", "rough_cobbles", "standup_clutter")
+R2_DEEP_FOLDED_CATS: tuple[str, ...] = (
+    "flat_micro",
+    "slopes_multi",
+    "stairs_varied",
+    "curbs_dropoffs",
+    "rough_cobbles",
+    "standup_clutter",
+)
 
 # Safe local drop coordinates (lx, ly) inside each terrain tile's walkable/collidable surface
 TILE_DROP_ZONES: dict[str, tuple[tuple[float, float], ...]] = {
     "flat_micro": ((-0.35, 0.0), (0.0, 0.25), (0.75, -0.35), (1.35, 0.35), (-1.20, 0.0)),
     "slopes_multi": ((-0.25, 0.0), (0.85, 0.0), (0.85, 0.45), (2.40, 0.0), (0.95, 1.38), (0.95, -1.35)),
+    "slope_15deg_wide": ((0.0, 0.0), (0.6, 0.0), (-0.6, 0.0), (0.0, 0.6), (0.0, -0.6)),
     "stairs_varied": ((-0.35, 0.0), (0.30, 0.0), (0.60, 0.0), (0.95, 0.0), (1.30, 0.0), (1.80, 0.0)),
     "stepping_stones_beams": ((-0.25, 0.0), (-0.25, 0.35), (0.46, -0.14), (0.90, 0.14), (1.36, -0.12)),
     "gaps_trenches": ((-0.45, 0.0), (-0.45, 0.45), (0.61, 0.0), (1.53, 0.0), (2.56, 0.0)),
@@ -183,10 +209,11 @@ def _measure_fixture(world: V3CPUTerrainWorld, *, tile_id: str, tier: int, famil
     out = world.step(hold_tgt)
     world.reset(tile_id=tile_id, qpos=q_snap, qvel=v_snap)
 
+    tile_idx = R3E_CATEGORY_NAMES.index(tile_id) if tile_id in R3E_CATEGORY_NAMES else V3_TERRAIN_CATEGORIES.index(tile_id)
     return {
         "qpos": q_snap.astype(np.float32),
         "qvel": v_snap.astype(np.float32),
-        "tile_idx": np.int32(V3_TERRAIN_CATEGORIES.index(tile_id)),
+        "tile_idx": np.int32(tile_idx),
         "mass_id": np.int32(0 if world.mass == "light" else 1),
         "tier": np.int32(tier),
         "family_id": np.int32(family_id),
@@ -238,6 +265,20 @@ def _orientation_for_family(family: str, rng: np.random.Generator) -> np.ndarray
 def _sample_joint_pose(world: V3CPUTerrainWorld, rng: np.random.Generator, *, style: str = "random") -> np.ndarray:
     cmd_lo, cmd_hi = world.drive.ranges.T
     neutral = np.asarray(world.spec.neutral, dtype=np.float64)
+    if style == "deep_folded":
+        # Deep folded-leg fall matching Jolt hard-fall captures:
+        # right_hip_pitch (idx 8) in [-2.80, -2.00], left_hip_pitch (idx 14) in [+2.00, +2.80],
+        # right_knee_pitch (idx 9) in [+1.30, +2.00], left_knee_pitch (idx 15) in [-2.00, -1.30].
+        base = neutral + rng.uniform(-0.35, 0.35, V3_N_JOINTS)
+        base[8] = float(rng.uniform(-2.80, -2.00))
+        base[14] = float(rng.uniform(2.00, 2.80))
+        base[9] = float(rng.uniform(1.30, 2.00))
+        base[15] = -float(rng.uniform(1.30, 2.00))
+        base[10] = float(rng.uniform(-0.65, 0.45))
+        base[16] = float(rng.uniform(-0.45, 0.65))
+        pose = np.clip(base, cmd_lo + 0.02, cmd_hi - 0.02)
+        pose[V3_BEAK_AXIS] = 0.0
+        return pose
     if style == "tucked":
         base = np.asarray(resting_center(world.spec, float(rng.uniform(1.15, 1.75))), dtype=np.float64)
         base += rng.uniform(-0.35, 0.35, V3_N_JOINTS)
@@ -257,13 +298,15 @@ def settle_fall_on_tile(
     rng: np.random.Generator,
     *,
     local_xy: tuple[float, float] | None = None,
+    pose_style: str | None = None,
     max_ticks: int = 250,
 ) -> dict[str, Any] | None:
     """Drop and passively settle Goose onto a terrain tile in 100 Hz MuJoCo and return fixture dict."""
     drop_choices = TILE_DROP_ZONES[tile_id]
     lx, ly = drop_choices[int(rng.integers(0, len(drop_choices)))] if local_xy is None else local_xy
-    lx += float(rng.uniform(-0.10, 0.10))
-    ly += float(rng.uniform(-0.10, 0.10))
+    jitter_xy = 0.60 if tile_id == "slope_15deg_wide" else 0.10
+    lx += float(rng.uniform(-jitter_xy, jitter_xy))
+    ly += float(rng.uniform(-jitter_xy, jitter_xy))
 
     tile = world.layout.tile_by_id[tile_id]
     cx, cy = tile.center_xy
@@ -272,7 +315,7 @@ def settle_fall_on_tile(
     q[0] = cx + lx
     q[1] = cy + ly
     q[3:7] = _orientation_for_family(family, rng)
-    style = str(rng.choice(["tucked", "sprawled", "random"]))
+    style = pose_style if pose_style is not None else str(rng.choice(["tucked", "sprawled", "random"]))
     jpose = _sample_joint_pose(world, rng, style=style)
     q[world.drive.qadr] = jpose
 
@@ -314,12 +357,14 @@ def settle_fall_on_tile(
                 }
     # Final fallback check at max_ticks
     cur_flz = _ray_floor_height(world.model, world.data, world.data.qpos[0], world.data.qpos[1])
+    v_lin_cap = 0.35 if tile_id == "slope_15deg_wide" else 0.25
+    v_ang_cap = 0.85 if tile_id == "slope_15deg_wide" else 0.65
     if (
         cur_flz > -1.0
         and world.data.ncon >= 2
         and float(world.data.xipos[world.torso_id, 2]) > cur_flz - 0.06
-        and float(np.linalg.norm(world.data.qvel[:3])) < 0.25
-        and float(np.linalg.norm(world.data.qvel[3:6])) < 0.65
+        and float(np.linalg.norm(world.data.qvel[:3])) < v_lin_cap
+        and float(np.linalg.norm(world.data.qvel[3:6])) < v_ang_cap
     ):
         return {
             "qpos": world.data.qpos.copy(),
@@ -332,7 +377,9 @@ def settle_fall_on_tile(
 def _build_mass_fixtures(args: tuple[Any, ...]) -> list[dict[str, Any]]:
     mass, arena_seed, pose_seed, t0_cnt, t1_cnt, t2_cnt, t3_cnt = args[:7]
     hard_t3_per_cat: int | None = args[7] if len(args) > 7 else None
-    world = V3CPUTerrainWorld(mass=mass, tile_id=V3_TERRAIN_CATEGORIES[0], arena=True, seed=arena_seed)
+    variant: str = str(args[8]) if len(args) > 8 else "v1"
+    cats_for_world = R3E_CATEGORY_NAMES if variant == "r3e" else V3_TERRAIN_CATEGORIES
+    world = V3CPUTerrainWorld(mass=mass, tile_id=V3_TERRAIN_CATEGORIES[0], categories=cats_for_world, arena=True, seed=arena_seed)
     cmd_lo, cmd_hi = world.drive.ranges.T
     records: list[dict[str, Any]] = []
     rng = np.random.default_rng(np.random.SeedSequence([pose_seed, 0 if mass == "light" else 1]))
@@ -391,8 +438,129 @@ def _build_mass_fixtures(args: tuple[Any, ...]) -> list[dict[str, Any]]:
         if float(out["torso_rot"][2, 2]) > 0.15 and float(out["head_beak_force_n"]) < 8.0 and float(out["self_penetration_min_m"]) >= -2.5e-3:
             records.append(_measure_fixture(world, tile_id=cat, tier=1, family_id=POSE_FAMILIES.index("crouch_bridge")))
 
-    # Tier 2: settled arbitrary 3D falls on flatter/friction/overhang/DR categories
     fams_fall = EVAL_POSE_FAMILIES
+    if variant in ("r2", "r3e"):
+        # StandUp R2 / R3e hard-fall distributions:
+        #   r2:  30% deep folded / 20% step-edge / 25% slopes_multi / 15% trench-cobble-clutter / 10% flat
+        #   r3e: 45% continuous 9m x 9m slope_15deg_wide (all 5 families incl. prone) / 15% deep folded /
+        #        15% step-edge / 15% trench-cobble-clutter / 10% flat
+        n_falls = max(10, int(t2_cnt) + int(t3_cnt))
+        if variant == "r3e":
+            n_slope = max(1, round(0.45 * n_falls))
+            n_folded = max(1, round(0.15 * n_falls))
+            n_step = max(1, round(0.15 * n_falls))
+            n_trench = max(1, round(0.15 * n_falls))
+        else:
+            n_folded = max(1, round(0.30 * n_falls))
+            n_step = max(1, round(0.20 * n_falls))
+            n_slope = max(1, round(0.25 * n_falls))
+            n_trench = max(1, round(0.15 * n_falls))
+        n_flat = max(1, n_falls - n_folded - n_step - n_slope - n_trench)
+
+        def _try_add_r2(
+            target_n: int,
+            *,
+            bucket_name: str,
+            cats: Sequence[str],
+            fams: Sequence[str],
+            styles: Sequence[str],
+            tier_fn: Any,
+            zones_map: dict[str, tuple[tuple[float, float], ...]] | None = None,
+            max_ticks: int = 230,
+        ) -> None:
+            added = 0
+            for attempt in range(max(12, target_n * 8)):
+                if added >= target_n:
+                    break
+                cat = cats[(added + attempt) % len(cats)]
+                fam = fams[(added + attempt) % len(fams)]
+                style = styles[(added + attempt) % len(styles)]
+                if zones_map is not None and cat in zones_map and attempt < max(6, target_n * 5):
+                    zlist = zones_map[cat]
+                    lxy: tuple[float, float] | None = zlist[(added + attempt) % len(zlist)]
+                elif attempt >= max(6, target_n * 5):
+                    lxy = TILE_DROP_ZONES[cat][0]
+                else:
+                    lxy = None
+                settled = settle_fall_on_tile(world, cat, fam, rng, local_xy=lxy, pose_style=style, max_ticks=max_ticks)
+                if settled is None:
+                    continue
+                if not (np.isfinite(settled["qpos"]).all() and np.isfinite(settled["qvel"]).all()):
+                    continue
+                world.reset(tile_id=cat, qpos=settled["qpos"], qvel=settled["qvel"])
+                m = _measure_fixture(world, tile_id=cat, tier=int(tier_fn(cat)), family_id=POSE_FAMILIES.index(fam))
+                if (
+                    float(m["init_excess"][V3_BEAK_AXIS]) <= 0.002
+                    and float(m["init_self_pen"]) >= -3.5e-3
+                    and float(m["init_xipos_z"]) > float(m["local_floor_z"]) - 0.06
+                    and float(m["qpos"][2]) > -0.55
+                    and float(m["local_floor_z"]) > -0.50
+                ):
+                    m["r2_bucket"] = np.int32(bucket_name)
+                    records.append(m)
+                    added += 1
+
+        # Bucket codes: 0=anchor(t0/t1), 1=deep_folded, 2=step_edge, 3=steep_slope, 4=trench_cobble_clutter, 5=flat_baseline
+        for r in records:
+            r["r2_bucket"] = np.int32(0)
+
+        _try_add_r2(
+            n_folded,
+            bucket_name=1,
+            cats=R2_DEEP_FOLDED_CATS,
+            fams=fams_fall,
+            styles=("deep_folded",),
+            tier_fn=lambda c: 2 if c == "flat_micro" else 3,
+        )
+        _try_add_r2(
+            n_step,
+            bucket_name=2,
+            cats=("curbs_dropoffs", "stairs_varied"),
+            fams=fams_fall,
+            styles=("deep_folded", "tucked", "sprawled"),
+            tier_fn=lambda _c: 3,
+            zones_map=R2_STEP_EDGE_ZONES,
+        )
+        if variant == "r3e":
+            _try_add_r2(
+                n_slope,
+                bucket_name=3,
+                cats=("slope_15deg_wide",),
+                fams=("supine", "prone", "left", "right", "arbitrary_3d"),
+                styles=("deep_folded", "deep_folded", "tucked", "sprawled"),
+                tier_fn=lambda _c: 3,
+                zones_map={"slope_15deg_wide": TILE_DROP_ZONES["slope_15deg_wide"]},
+                max_ticks=90,
+            )
+        else:
+            _try_add_r2(
+                n_slope,
+                bucket_name=3,
+                cats=("slopes_multi",),
+                fams=("supine", "left", "right", "supine", "arbitrary_3d"),
+                styles=("deep_folded", "tucked", "sprawled", "random"),
+                tier_fn=lambda _c: 3,
+                zones_map={"slopes_multi": R2_STEEP_SLOPE_ZONES},
+            )
+        _try_add_r2(
+            n_trench,
+            bucket_name=4,
+            cats=R2_TRENCH_COBBLE_CLUTTER_CATS,
+            fams=fams_fall,
+            styles=("deep_folded", "tucked", "sprawled", "random"),
+            tier_fn=lambda _c: 3,
+        )
+        _try_add_r2(
+            n_flat,
+            bucket_name=5,
+            cats=("flat_micro",),
+            fams=fams_fall,
+            styles=("tucked", "sprawled", "random", "deep_folded"),
+            tier_fn=lambda _c: 2,
+        )
+        return records
+
+    # Tier 2: settled arbitrary 3D falls on flatter/friction/overhang/DR categories
     t2_added = 0
     for attempt in range(t2_cnt * 3):
         if t2_added >= t2_cnt:
@@ -471,18 +639,25 @@ def generate_standup_fixtures(
     workers: int = 2,
     scale: int = 1,
     hard_tier3_per_cat: int | None = None,
+    variant: str = "v1",
 ) -> Path:
-    """Generate settled multi-terrain StandUp fixture bank across all 12 categories and light+heavy."""
+    """Generate settled multi-terrain StandUp fixture bank across V3 terrain categories & light+heavy."""
+    if variant not in FIXTURE_VARIANTS:
+        raise ValueError(f"Unsupported fixture variant {variant!r}; expected one of {FIXTURE_VARIANTS}")
     dest = Path(out_path)
     dest.parent.mkdir(parents=True, exist_ok=True)
     if fast_smoke:
-        counts = (4, 4, 6, 12)
+        counts = (2, 2, 6, 16) if variant == "r3e" else ((2, 2, 6, 14) if variant == "r2" else (4, 4, 6, 12))
+    elif variant == "r3e":
+        counts = (16, 24, 60, 260)  # x2 masses = up to 720 settled R3e fixtures (45% continuous 9x9m 15-deg slope)
+    elif variant == "r2":
+        counts = (16, 24, 70, 210)  # x2 masses = up to 640 settled R2 fixtures (with 30/20/25/15/10 fall split)
     else:
         counts = (24, 36, 70, 180)  # x2 masses = up to 620 settled fixtures
 
     hard_q = None if (fast_smoke or hard_tier3_per_cat is None) else int(hard_tier3_per_cat)
     jobs = [
-        (m, int(seed), int(seed) + 1009 * k, *counts, hard_q)
+        (m, int(seed), int(seed) + 1009 * k, *counts, hard_q, str(variant))
         for k in range(max(1, int(scale)))
         for m in ("light", "heavy")
     ]
@@ -499,12 +674,20 @@ def generate_standup_fixtures(
         key: np.stack([row[key] for row in all_rows], axis=0)
         for key in all_rows[0]
     }
-    packed["categories"] = np.asarray(V3_TERRAIN_CATEGORIES)
+    cat_names = R3E_CATEGORY_NAMES if variant == "r3e" else V3_TERRAIN_CATEGORIES
+    packed["categories"] = np.asarray(cat_names)
     packed["families"] = np.asarray(POSE_FAMILIES)
+    packed["variant"] = np.asarray(str(variant))
     write_npz(dest, **packed)
 
+    summary_schema = (
+        "goose-v3-standup-fixtures-r3e"
+        if variant == "r3e"
+        else ("goose-v3-standup-fixtures-r2" if variant == "r2" else "goose-v3-standup-fixtures-v1")
+    )
     summary = {
-        "schema": "goose-v3-standup-fixtures-v1",
+        "schema": summary_schema,
+        "variant": str(variant),
         "seed": int(seed),
         "scale": int(scale),
         "hard_tier3_per_cat": hard_q,
@@ -519,13 +702,26 @@ def generate_standup_fixtures(
         },
         "by_category": {
             cat: int(np.sum(packed["tile_idx"] == idx))
-            for idx, cat in enumerate(V3_TERRAIN_CATEGORIES)
+            for idx, cat in enumerate(cat_names)
         },
         "by_family": {
             fam: int(np.sum(packed["family_id"] == idx))
             for idx, fam in enumerate(POSE_FAMILIES)
         },
     }
+    if "r2_bucket" in packed:
+        bucket_names = (
+            "anchor_t0_t1",
+            "deep_folded",
+            "step_edge_wedged",
+            "steep_slope_supine_side",
+            "trench_cobble_clutter",
+            "flat_baseline",
+        )
+        summary["by_r2_bucket"] = {
+            name: int(np.sum(packed["r2_bucket"] == idx))
+            for idx, name in enumerate(bucket_names)
+        }
     write_json(dest.with_suffix(".json"), summary)
     return dest
 
@@ -592,6 +788,7 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--workers", type=int, default=2)
     ap.add_argument("--scale", type=int, default=1)
     ap.add_argument("--hard-tier3-per-cat", type=int, default=None)
+    ap.add_argument("--variant", choices=FIXTURE_VARIANTS, default="v1")
     ap.add_argument("--fast-smoke", action="store_true")
     args = ap.parse_args(argv)
     out = generate_standup_fixtures(
@@ -601,6 +798,7 @@ def main(argv: list[str] | None = None) -> None:
         workers=args.workers,
         scale=args.scale,
         hard_tier3_per_cat=args.hard_tier3_per_cat,
+        variant=args.variant,
     )
     meta = json.loads(out.with_suffix(".json").read_text(encoding="utf-8"))
     print(json.dumps({"fixtures": str(out), **meta}, indent=2))

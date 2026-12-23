@@ -1,0 +1,69 @@
+{
+  "success": true,
+  "initial_box_world_m": [
+    0.272,
+    -0.042,
+    0.0204
+  ],
+  "dropoff_target_xy_m": [
+    1.55,
+    0.52
+  ],
+  "final_box_world_m": [
+    1.5098,
+    0.5265,
+    0.02
+  ],
+  "placement_error_m": 0.0407,
+  "final_box_speed_mps": 0.0,
+  "robot_up_z": 0.9975,
+  "cargo_lost_steps_during_transport": 0,
+  "sim_duration_s": 103.56,
+  "brain_log": [
+    {
+      "stage": "1A_align",
+      "observed_box_world": [
+        0.272,
+        -0.042
+      ],
+      "decision": "Box displaced from nominal (0.24, 0.0); aligning wheeled base by dx=+0.035, dy=-0.005, dyaw=-8.8deg."
+    },
+    {
+      "stage": "1B_pick",
+      "residual_box_local": [
+        0.2775,
+        -0.0216
+      ],
+      "decision": "Issuing pickup_and_clamp with residual IK trim (+0.038, -0.022)."
+    },
+    {
+      "stage": 2,
+      "decision": "Cargo secured (>3N bilateral). Dispatching loaded_crawl across 18mm bumps toward dropoff corridor."
+    },
+    {
+      "stage": "2_replan",
+      "wakeup_reason": "vegaml(cancel=1.00,ood=1.00,cset=1)",
+      "robot_pose_at_halt": [
+        0.908,
+        -0.073,
+        -0.119
+      ],
+      "decision": "Layer 3 RUA Brain woken by OOD_ABSTAIN. Issuing 2-step detour around barrier to approach dropoff (1.55, 0.52)."
+    },
+    {
+      "stage": 3,
+      "arrived_pose": [
+        1.247,
+        0.519,
+        0.141
+      ],
+      "residual_offset_local": [
+        0.0601,
+        -0.0412
+      ],
+      "decision": "Arrived in front of green Dropoff Mat (1.55, 0.52); commanding unload_and_place with alignment offset (+0.060, -0.041)."
+    }
+  ],
+  "mp4_path": "experiments\\rua_infra\\artifacts\\pick_carry_place_rua_mission.mp4",
+  "keyframe_sheet_path": "experiments\\rua_infra\\artifacts\\pick_carry_place_keyframes.png"
+}

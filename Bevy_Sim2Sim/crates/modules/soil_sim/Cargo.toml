@@ -1,0 +1,11 @@
+[package]
+name = "soil_sim_minigame"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+common_minigame.workspace = true
+serde.workspace = true
+thiserror.workspace = true

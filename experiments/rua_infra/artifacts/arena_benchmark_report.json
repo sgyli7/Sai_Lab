@@ -1,0 +1,41 @@
+{
+  "dataset": "experiments\\rua_infra\\data\\rollouts_v2\\sai001_rollouts.npz",
+  "onnx_artifact": "experiments\\rua_infra\\artifacts\\vegaml_sys15_edge.onnx",
+  "cal_artifact": "experiments\\rua_infra\\artifacts\\vegaml_cal.json",
+  "vegaml_calibration": {
+    "t_cancel": 0.5,
+    "t_skill": 0.5,
+    "q_hat_skill": 0.0,
+    "ood_dist_thresh": 1.3105854988098145
+  },
+  "results": [
+    {
+      "backend": "RuleSafetyBaseline",
+      "samples": 608,
+      "p50_ms": 0.001,
+      "p99_ms": 0.004,
+      "effective_hz": 20000.0,
+      "brier_score": 0.0934,
+      "ece": 0.0943,
+      "preemption_recall": 0.7656,
+      "false_brake_rate": 0.0,
+      "ood_f1": 0.8673,
+      "skill_coverage": 0.7237
+    },
+    {
+      "backend": "VegaMLConformalEdge",
+      "samples": 608,
+      "p50_ms": 0.183,
+      "p99_ms": 0.402,
+      "effective_hz": 5457.0,
+      "brier_score": 0.0,
+      "ece": 0.0,
+      "preemption_recall": 1.0,
+      "false_brake_rate": 0.0,
+      "ood_f1": 1.0,
+      "skill_coverage": 1.0
+    }
+  ],
+  "notes": [],
+  "markdown_table": "| Backend | Samples | P50 (ms) | P99 (ms) | Eff. Hz | Brier | ECE | Preempt Recall | False Brake | OOD F1 | Skill Cov |\n|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n| RuleSafetyBaseline | 608 | 0.00 | 0.00 | 20000.0 | 0.0934 | 0.0943 | 0.766 | 0.000 | 0.867 | 0.724 |\n| VegaMLConformalEdge | 608 | 0.18 | 0.40 | 5457.0 | 0.0000 | 0.0000 | 1.000 | 0.000 | 1.000 | 1.000 |"
+}

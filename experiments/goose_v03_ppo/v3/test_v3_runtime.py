@@ -80,8 +80,14 @@ from .runtime import (
 )
 from .runtime.dual_runner import (
     DEFAULT_RUN_PHASE_HZ,
+    DEFAULT_STANDUP_RECOVERY_UP_Z,
     DEFAULT_WALK_PHASE_HZ,
     OPTIONAL_SKILL_RELATIVE_PATHS,
+    OMNI_COMBO_MAX_REVERSE_VX_MPS,
+    OMNI_EXIT_WALK_RAMP_TICKS,
+    OMNI_PURE_MAX_REVERSE_VX_MPS,
+    OMNI_REVERSE_MAX_ABS_VYAW_RAD_S,
+    OMNI_VX_SLEW_PER_TICK,
     RUN_DECEL_CYCLIC_SPEED_MPS,
     RUN_NOMINAL_COM_HEIGHT_M,
     RUN_STOP_MAX_TICKS,
@@ -89,8 +95,19 @@ from .runtime.dual_runner import (
     RUN_STOP_SETTLE_TICKS,
     RUN_TO_WALK_HANDOFF_BVX_MPS,
     RUN_TO_WALK_MIN_TICKS,
+    SPRINT_FALLBACK_COOLDOWN_TICKS,
+    SPRINT_FALLBACK_WALK_VX_MPS,
     SPRINT_GATHER_MAX_TICKS,
     SPRINT_GATHER_MIN_TICKS,
+    STANDUP_EXIT_MAX_SPEED_XY_MPS,
+    STANDUP_EXIT_MIN_COM_HEIGHT_M,
+    STUCK_HARD_MAX_UP_Z,
+    STUCK_HARD_TIMEOUT_TICKS,
+    STUCK_TRIGGER_ATTEMPT_TICKS,
+    STUCK_WEDGED_ATTEMPT_TICKS,
+    STUCK_WEDGED_MAX_COM_H_SPAN_M,
+    STUCK_WEDGED_MAX_UP_Z_SPAN,
+    UNSTICK_REFLEX_TICKS,
     get_obs_cmd10,
 )
 from .runtime.protocol import (
@@ -2513,6 +2530,809 @@ def test_omni_reverse_and_strafe_routes_to_loco_manip_while_forward_stays_locomo
             exited_rise = True
             break
     assert exited_rise is True
+
+
+def test_standup_exit_gate_blocks_premature_unlatch(tmp_path: Path) -> None:
+    model = load_model("light")
+    spec = spec_for("light", model)
+    neutral = spec.neutral.astype(np.float32).copy()
+    neutral[V3_BEAK_AXIS] = 0.0
+    su_onnx = _export_const_v3_actor(tmp_path / "standup_v3.onnx", neutral)
+    loco_onnx = _export_const_v3_actor(tmp_path / "locomotion_v3.onnx", neutral)
+
+    # Default runner sets standup_recovery_up_z=0.92 and require_foot_contact_for_standup_exit=True
+    default_runner = DualPolicyCerebellumRunner(spec=spec, artifacts_root=tmp_path)
+    assert default_runner.safety.standup_recovery_up_z == pytest.approx(DEFAULT_STANDUP_RECOVERY_UP_Z)
+    assert default_runner.safety.standup_recovery_up_z == pytest.approx(0.92)
+    assert default_runner.require_foot_contact_for_standup_exit is True
+    assert STANDUP_EXIT_MIN_COM_HEIGHT_M == pytest.approx(0.24)
+    assert STANDUP_EXIT_MAX_SPEED_XY_MPS == pytest.approx(0.35)
+
+    safety = V3SafetyConfig(
+        auto_standup_trigger_ticks=2,
+        standup_recovery_up_z=0.92,
+        standup_settle_ticks=4,
+    )
+    runner = DualPolicyCerebellumRunner(
+        spec=spec,
+        artifacts_root=tmp_path / "empty",
+        standup_onnx=su_onnx,
+        locomotion_onnx=loco_onnx,
+        safety=safety,
+        blend_ticks=0,
+    )
+
+    # 1) Low CoM height (0.19 < 0.24) blocks premature unlatch even when up_z >= 0.94, feet loaded, speed 0
+    runner.trigger_standup()
+    low_com = _make_upright_sensors(spec, nq=model.nq, nv=model.nv)
+    low_com["com_height_m"] = 0.19
+    for _ in range(10):
+        _, tel = runner.step_velocity(low_com, vx=0.0)
+        assert tel.auto_standup_active is True
+        assert tel.policy_mode == "standup"
+        assert tel.extra["unstick_reflex_active"] is False
+
+    # 2) Zero foot contact / zero sole forces blocks premature unlatch even when up_z >= 0.94 & com_h = 0.326
+    no_fc = _make_upright_sensors(spec, nq=model.nq, nv=model.nv)
+    no_fc["foot_contact"] = np.zeros(2, dtype=np.float32)
+    for _ in range(10):
+        _, tel = runner.step_velocity(no_fc, vx=0.0)
+        assert tel.auto_standup_active is True
+        assert tel.policy_mode == "standup"
+
+    zero_sole_force = _make_upright_sensors(spec, nq=model.nq, nv=model.nv)
+    zero_sole_force["left_sole_force_n"] = 0.0
+    zero_sole_force["right_sole_force_n"] = 0.0
+    for _ in range(10):
+        _, tel = runner.step_velocity(zero_sole_force, vx=0.0)
+        assert tel.auto_standup_active is True
+        assert tel.policy_mode == "standup"
+
+    # 3) High horizontal speed (0.80 > 0.35 m/s) blocks premature unlatch even when up_z >= 0.94, com_h = 0.326, feet loaded
+    fast_xy = _make_upright_sensors(spec, nq=model.nq, nv=model.nv)
+    fast_xy["qvel"][0] = 0.80
+    for _ in range(10):
+        _, tel = runner.step_velocity(fast_xy, vx=0.0)
+        assert tel.auto_standup_active is True
+        assert tel.policy_mode == "standup"
+
+    # 4) Once all 4 gates hold (up_z >= 0.92, com_h >= 0.24, foot force > 5 N, speed_xy <= 0.35),
+    #    StandUp settles cleanly after standup_settle_ticks (4)
+    good = _make_upright_sensors(spec, nq=model.nq, nv=model.nv)
+    good["com_height_m"] = 0.28
+    good["qvel"][0] = 0.15
+    good["qvel"][1] = 0.10
+    good["left_sole_force_n"] = 35.0
+    good["right_sole_force_n"] = 0.0
+    for tick in range(1, 5):
+        _, tel = runner.step_velocity(good, vx=0.0)
+        if tick < 4:
+            assert tel.auto_standup_active is True
+        else:
+            assert tel.auto_standup_active is False
+            assert tel.extra["active_policy"] == "locomotion"
+
+    # 5) Optional require_foot_contact_for_standup_exit=False permits synthetic zero-force settle
+    runner_no_fc = DualPolicyCerebellumRunner(
+        spec=spec,
+        artifacts_root=tmp_path / "empty",
+        standup_onnx=su_onnx,
+        locomotion_onnx=loco_onnx,
+        safety=V3SafetyConfig(standup_recovery_up_z=0.92, standup_settle_ticks=2),
+        require_foot_contact_for_standup_exit=False,
+        blend_ticks=0,
+    )
+    runner_no_fc.trigger_standup()
+    for _ in range(2):
+        _, tel = runner_no_fc.step_velocity(no_fc, vx=0.0)
+    assert tel.auto_standup_active is False
+
+
+def test_stuck_recovery_reflex_supervisor_parity_and_history_reset(tmp_path: Path) -> None:
+    model = load_model("light")
+    spec = spec_for("light", model)
+    neutral = spec.neutral.astype(np.float32).copy()
+    neutral[V3_BEAK_AXIS] = 0.0
+    su_onnx = _export_const_v3_actor(tmp_path / "standup_v3.onnx", neutral)
+    loco_onnx = _export_const_v3_actor(tmp_path / "locomotion_v3.onnx", neutral)
+
+    safety = V3SafetyConfig(standup_recovery_up_z=0.92, standup_settle_ticks=3)
+    runner = DualPolicyCerebellumRunner(
+        spec=spec,
+        artifacts_root=tmp_path / "empty",
+        standup_onnx=su_onnx,
+        locomotion_onnx=loco_onnx,
+        safety=safety,
+        blend_ticks=0,
+    )
+
+    su_calls: list[np.ndarray] = []
+    su_policy = runner.policies["standup"]
+    assert su_policy is not None
+    orig_predict = su_policy.predict
+
+    def _spy_su_predict(obs_in: np.ndarray) -> np.ndarray:
+        su_calls.append(obs_in.copy())
+        return orig_predict(obs_in)
+
+    su_policy.predict = _spy_su_predict  # type: ignore[method-assign]
+
+    # Supine/inverted flat stuck pose: up_z = -0.90, com_height_m = 0.18, folded legs
+    stuck = _make_fallen_sensors(spec, nq=model.nq, nv=model.nv, com_height_m=0.18)
+    # qx = sqrt((1 - (-0.90)) / 2) = sqrt(0.95), qw = sqrt(0.05) => up_z = 1 - 2*0.95 = -0.90
+    stuck["qpos"][3:7] = np.array([math.sqrt(0.05), math.sqrt(0.95), 0.0, 0.0], dtype=np.float64)
+    stuck["qpos"][spec.qpos_adr[8]] = -2.20
+    stuck["qpos"][spec.qpos_adr[9]] = 1.60
+    stuck["qpos"][spec.qpos_adr[14]] = 2.20
+    stuck["qpos"][spec.qpos_adr[15]] = -1.60
+
+    cmd_lo = np.asarray(spec.command_ranges[:, 0], dtype=np.float32)
+    cmd_hi = np.asarray(spec.command_ranges[:, 1], dtype=np.float32)
+    hard_lo = np.asarray(spec.hard_ranges[:, 0], dtype=np.float32)
+    hard_hi = np.asarray(spec.hard_ranges[:, 1], dtype=np.float32)
+
+    runner.trigger_standup()
+
+    # Ticks 1..129: standup_v3 runs normally, reflex inactive
+    for tick in range(1, STUCK_TRIGGER_ATTEMPT_TICKS):
+        _, tel = runner.step_velocity(stuck, vx=0.0)
+        assert tel.auto_standup_active is True
+        assert tel.extra["unstick_reflex_active"] is False
+        assert tel.extra["standup_retry_count"] == 0
+    assert len(su_calls) == 129
+    assert runner.unstick_roll_sign == pytest.approx(1.0)
+
+    # Ticks 130..161 (32 ticks): Stuck-Recovery Reflex #1 (+1.0 roll_sign)
+    prev_t = runner.controller.last_targets.copy()
+    retry1_targets: list[np.ndarray] = []
+    for r_idx in range(UNSTICK_REFLEX_TICKS):
+        t, tel = runner.step_velocity(stuck, vx=0.0)
+        assert tel.auto_standup_active is True
+        assert tel.extra["unstick_reflex_active"] is True
+        assert tel.extra["active_policy"] == "standup"
+        assert t[V3_BEAK_AXIS] == 0.0
+        assert np.all(np.isfinite(t))
+        assert np.all(t >= cmd_lo - 1e-6) and np.all(t <= cmd_hi + 1e-6)
+        assert np.all(t >= hard_lo - 1e-6) and np.all(t <= hard_hi + 1e-6)
+        assert float(np.max(np.abs(t - prev_t))) <= safety.max_target_delta_rad + 1e-5
+        if r_idx + 1 < UNSTICK_REFLEX_TICKS:
+            assert tel.extra["standup_retry_count"] == 0
+        else:
+            assert tel.extra["standup_retry_count"] == 1
+        prev_t = t.copy()
+        retry1_targets.append(t.copy())
+
+    # StandUp ONNX actor was NOT called during the 32 reflex ticks
+    assert len(su_calls) == 129
+    assert runner.standup_retry_count == 1
+    assert runner.standup_attempt_ticks == 0
+    assert runner.unstick_ticks_remaining == 0
+    assert runner.unstick_roll_sign == pytest.approx(-1.0)
+    # 4x64 proprio history ring buffer is cleared immediately upon reflex exit
+    assert runner.controller.history is None
+
+    # Next tick (162): resumes standup_v3 with fresh 4x64 tiled history (zero stale pre-unstick frames)
+    post_reflex = {k: (v.copy() if isinstance(v, np.ndarray) else v) for k, v in stuck.items()}
+    post_reflex["qpos"][spec.qpos_adr[0]] = 0.27
+    _, tel_res = runner.step_velocity(post_reflex, vx=0.0)
+    assert tel_res.auto_standup_active is True
+    assert tel_res.extra["unstick_reflex_active"] is False
+    assert tel_res.extra["standup_retry_count"] == 1
+    assert tel_res.extra["active_policy"] == "standup"
+    assert len(su_calls) == 130
+    obs_res = su_calls[-1]
+    for slot in range(1, 4):
+        s0 = slot * 64
+        np.testing.assert_allclose(obs_res[0:64], obs_res[s0 : s0 + 64], atol=1e-6)
+    assert float(obs_res[6]) == pytest.approx(0.27, abs=1e-5)
+
+    # Stay stuck for 128 more ticks -> triggers retry #2 (-1.0 roll_sign) and runs 32 ticks
+    for _ in range(STUCK_TRIGGER_ATTEMPT_TICKS - 2):
+        _, tel = runner.step_velocity(stuck, vx=0.0)
+        assert tel.extra["unstick_reflex_active"] is False
+    retry2_targets: list[np.ndarray] = []
+    for _ in range(UNSTICK_REFLEX_TICKS):
+        t, tel = runner.step_velocity(stuck, vx=0.0)
+        assert tel.extra["unstick_reflex_active"] is True
+        retry2_targets.append(t.copy())
+    assert runner.standup_retry_count == 2
+    assert runner.unstick_roll_sign == pytest.approx(1.0)
+
+    # Verify roll_sign alternation produced mirrored hip_roll & Phase 2 leg kick + safe neck retraction
+    r1_end = retry1_targets[-1]
+    r2_end = retry2_targets[-1]
+    assert r1_end[7] > 0.20 and r2_end[7] < -0.05
+    assert r1_end[13] > 0.05 and r2_end[13] < -0.20
+    assert r1_end[9] > 1.0 and r2_end[9] < 0.35 and r1_end[15] > -0.35 and r2_end[15] < -1.0
+    assert r1_end[1] < -0.25 and r1_end[3] < -0.25
+    assert r2_end[1] < -0.25 and r2_end[3] < -0.25
+
+    # Verify reset() clears standup_retry_count and unstick state cleanly
+    runner.reset()
+    assert runner.standup_retry_count == 0
+    assert runner.unstick_reflex_active is False
+    assert runner.unstick_ticks_remaining == 0
+    assert runner.unstick_roll_sign == pytest.approx(1.0)
+
+    # Verify clean upright settle also resets standup_retry_count back to 0
+    runner.trigger_standup()
+    for _ in range(STUCK_TRIGGER_ATTEMPT_TICKS + UNSTICK_REFLEX_TICKS - 1):
+        runner.step_velocity(stuck, vx=0.0)
+    assert runner.standup_retry_count == 1
+    upright = _make_upright_sensors(spec, nq=model.nq, nv=model.nv)
+    for _ in range(3):
+        _, tel_settle = runner.step_velocity(upright, vx=0.0)
+    assert tel_settle.auto_standup_active is False
+    assert tel_settle.extra["standup_retry_count"] == 0
+    assert runner.standup_retry_count == 0
+
+
+def test_anti_thrash_hard_timeout_triggers_unstick_at_tick_180_even_when_rocking(tmp_path: Path) -> None:
+    assert STUCK_HARD_TIMEOUT_TICKS == 180
+    assert STUCK_HARD_MAX_UP_Z == pytest.approx(0.55)
+
+    model = load_model("light")
+    spec = spec_for("light", model)
+    neutral = spec.neutral.astype(np.float32).copy()
+    neutral[V3_BEAK_AXIS] = 0.0
+    su_onnx = _export_const_v3_actor(tmp_path / "standup_v3.onnx", neutral)
+
+    runner = DualPolicyCerebellumRunner(
+        spec=spec,
+        artifacts_root=tmp_path / "empty",
+        standup_onnx=su_onnx,
+        safety=V3SafetyConfig(standup_recovery_up_z=0.92, standup_settle_ticks=3),
+        blend_ticks=0,
+    )
+
+    def _make_rocking_sensors(up_z: float, com_h: float, foot_contact: tuple[float, float] = (0.0, 0.0)) -> dict[str, np.ndarray | float]:
+        s = _make_fallen_sensors(spec, nq=model.nq, nv=model.nv, com_height_m=com_h)
+        # up_z = 1 - 2*qx^2 => qx = sqrt((1 - up_z) / 2), qw = sqrt((1 + up_z) / 2)
+        qx = math.sqrt(max(0.0, (1.0 - up_z) * 0.5))
+        qw = math.sqrt(max(0.0, (1.0 + up_z) * 0.5))
+        s["qpos"][3:7] = np.array([qw, qx, 0.0, 0.0], dtype=np.float64)
+        s["foot_contact"] = np.asarray(foot_contact, dtype=np.float32)
+        return s
+
+    runner.trigger_standup()
+
+    # Oscillate up_z in [-0.4, +0.4] (span 0.80 >= 0.10) & com_h by +-0.04 m (span 0.08 >= 0.035):
+    # fast stagnation MUST NOT fire on ticks 1..179; hard timeout MUST trigger at tick 180.
+    for tick in range(1, STUCK_HARD_TIMEOUT_TICKS):
+        phase = tick * 0.5
+        s = _make_rocking_sensors(0.40 * math.sin(phase), 0.16 + 0.04 * math.cos(phase))
+        _, tel = runner.step_velocity(s, vx=0.0)
+        assert tel.auto_standup_active is True
+        assert tel.extra["unstick_reflex_active"] is False, f"unexpected trigger at tick={tick}"
+        assert tel.extra["standup_retry_count"] == 0
+
+    for r_idx in range(UNSTICK_REFLEX_TICKS):
+        tick = STUCK_HARD_TIMEOUT_TICKS + r_idx
+        phase = tick * 0.5
+        s = _make_rocking_sensors(0.40 * math.sin(phase), 0.16 + 0.04 * math.cos(phase))
+        targets, tel = runner.step_velocity(s, vx=0.0)
+        assert tel.extra["unstick_reflex_active"] is True, f"r_idx={r_idx}"
+        assert np.all(np.isfinite(targets))
+        assert targets[V3_BEAK_AXIS] == 0.0
+    assert runner.standup_retry_count == 1
+    assert runner.unstick_roll_sign == pytest.approx(-1.0)
+
+    # Guard check: slow climb reaching up_z = 0.65 (>= 0.55) within last 1.0 s
+    # must NOT falsely trigger hard timeout at or past tick 180.
+    runner.reset()
+    runner.trigger_standup()
+    for tick in range(1, STUCK_HARD_TIMEOUT_TICKS + 21):
+        up_z = 0.65 if (tick % 20 == 0) else 0.48
+        com_h = 0.22 if (tick % 2 == 0) else 0.16
+        s = _make_rocking_sensors(up_z, com_h, foot_contact=(1.0, 1.0))
+        _, tel = runner.step_velocity(s, vx=0.0)
+        assert tel.extra["unstick_reflex_active"] is False, f"false trigger at tick={tick}"
+
+
+def test_standup_pre_handoff_upper_unfold_parity(tmp_path: Path) -> None:
+    from .runtime.dual_runner import (
+        STANDUP_EXIT_MAX_UPPER_RAD,
+        STANDUP_UNFOLD_RATE_RAD,
+        STANDUP_UNFOLD_START_TICKS,
+    )
+
+    model = load_model("light")
+    spec = spec_for("light", model)
+    folded = spec.neutral.astype(np.float32).copy()
+    folded[1] = 0.90
+    folded[3] = -1.44
+    folded[V3_BEAK_AXIS] = 0.0
+    neutral = spec.neutral.astype(np.float32).copy()
+    neutral[:6] = 0.0
+
+    su_folded = _export_const_v3_actor(tmp_path / "su_folded.onnx", folded)
+    su_neutral = _export_const_v3_actor(tmp_path / "su_neutral.onnx", neutral)
+    loco_neutral = _export_const_v3_actor(tmp_path / "loco_neutral.onnx", neutral)
+
+    safety = V3SafetyConfig(standup_recovery_up_z=0.92, standup_settle_ticks=25)
+    runner = DualPolicyCerebellumRunner(
+        spec=spec,
+        artifacts_root=tmp_path / "empty",
+        standup_onnx=su_folded,
+        locomotion_onnx=loco_neutral,
+        safety=safety,
+        blend_ticks=0,
+    )
+    s = _make_upright_sensors(spec, nq=model.nq, nv=model.nv)
+    s["qpos"][7 + 1] = 0.90
+    s["qpos"][7 + 3] = -1.44
+
+    # 1) Folded neck ramps smoothly at 0.06 rad/tick after 12 ticks, exits immediately once neutral,
+    #    and uniformly re-inits 4x64 proprio history on handoff tick.
+    runner.trigger_standup()
+    saw_unfold = False
+    prev_head_cmd = -1.44
+    handed_off = False
+    for tick in range(1, 61):
+        tgt, tel = runner.step_velocity(s, vx=0.0)
+        if tick < STANDUP_UNFOLD_START_TICKS:
+            assert tel.auto_standup_active is True
+            assert runner._standup_unfold_active is False
+            prev_head_cmd = float(tgt[3])
+        elif tel.auto_standup_active:
+            saw_unfold = True
+            assert runner._standup_unfold_active is True
+            assert abs((float(tgt[3]) - prev_head_cmd) - STANDUP_UNFOLD_RATE_RAD) <= 1e-4 or abs(float(tgt[3])) <= 1e-4
+            assert tgt[V3_BEAK_AXIS] == 0.0
+            prev_head_cmd = float(tgt[3])
+            s["qpos"][7 + 1] = float(tgt[1])
+            s["qpos"][7 + 3] = float(tgt[3])
+            assert runner._standup_attempt_ticks == STANDUP_UNFOLD_START_TICKS - 1
+        else:
+            assert runner.active_policy_slot == "locomotion"
+            hist = runner.controller.history
+            assert hist is not None
+            for h in range(1, hist.shape[0]):
+                assert np.allclose(hist[h], hist[0], atol=1e-6)
+            handed_off = True
+            break
+    assert saw_unfold and handed_off
+    assert abs(float(s["qpos"][7 + 1])) <= STANDUP_EXIT_MAX_UPPER_RAD
+    assert abs(float(s["qpos"][7 + 3])) <= STANDUP_EXIT_MAX_UPPER_RAD
+
+    # 2) Tilt dip (up_z=0.80) mid-unfold aborts unfold and stays in standup.
+    runner.reset()
+    s = _make_upright_sensors(spec, nq=model.nq, nv=model.nv)
+    s["qpos"][7 + 1] = 0.90
+    s["qpos"][7 + 3] = -1.44
+    runner.trigger_standup()
+    for _ in range(STANDUP_UNFOLD_START_TICKS + 2):
+        runner.step_velocity(s, vx=0.0)
+    assert runner._standup_unfold_active is True
+    up_z = 0.80
+    qx = math.sqrt((1.0 - up_z) * 0.5)
+    qw = math.sqrt((1.0 + up_z) * 0.5)
+    s["qpos"][3:7] = np.array([qw, qx, 0.0, 0.0], dtype=np.float64)
+    _, tel_dip = runner.step_velocity(s, vx=0.0)
+    assert tel_dip.auto_standup_active is True
+    assert runner._standup_unfold_active is False
+    assert runner._standup_settled_ticks == 0
+
+    # 3) Neutral neck bypasses unfold with zero delay.
+    runner_n = DualPolicyCerebellumRunner(
+        spec=spec,
+        artifacts_root=tmp_path / "empty",
+        standup_onnx=su_neutral,
+        locomotion_onnx=loco_neutral,
+        safety=safety,
+        blend_ticks=0,
+    )
+    s_n = _make_upright_sensors(spec, nq=model.nq, nv=model.nv)
+    runner_n.trigger_standup()
+    for tick in range(1, safety.standup_settle_ticks + 1):
+        _, tel_n = runner_n.step_velocity(s_n, vx=0.0)
+        assert runner_n._standup_unfold_active is False
+        if tick < safety.standup_settle_ticks:
+            assert tel_n.auto_standup_active is True
+        else:
+            assert tel_n.auto_standup_active is False
+            assert runner_n.active_policy_slot == "locomotion"
+
+    # 4) Explicit skill="standup" skips unfold even with folded neck.
+    runner.reset()
+    s_f = _make_upright_sensors(spec, nq=model.nq, nv=model.nv)
+    s_f["qpos"][7 + 1] = 0.90
+    s_f["qpos"][7 + 3] = -1.44
+    runner.trigger_standup()
+    for tick in range(1, safety.standup_settle_ticks + 1):
+        tgt_f, tel_f = runner.step_velocity(s_f, vx=0.0, skill="standup")
+        assert runner._standup_unfold_active is False
+        if tick == safety.standup_settle_ticks:
+            assert tel_f.auto_standup_active is False
+            assert abs(float(tgt_f[3]) - (-1.44)) <= 1e-4
+
+
+def test_standup_steep_slope_static_hold_and_motion_release(tmp_path: Path) -> None:
+    from .runtime.dual_runner import (
+        STANDUP_STEEP_SLOPE_HOLD_DEG,
+        STANDUP_STEEP_SLOPE_MAX_PLANE_RMS_M,
+        _local_support_plane_slope,
+    )
+
+    model = load_model("light")
+    spec = spec_for("light", model)
+    folded = spec.neutral.astype(np.float32).copy()
+    folded[1] = 0.90
+    folded[3] = -1.44
+    folded[V3_BEAK_AXIS] = 0.0
+    neutral = spec.neutral.astype(np.float32).copy()
+    neutral[:6] = 0.0
+
+    su_folded = _export_const_v3_actor(tmp_path / "su_folded.onnx", folded)
+    loco_neutral = _export_const_v3_actor(tmp_path / "loco_neutral.onnx", neutral)
+    safety = V3SafetyConfig(standup_recovery_up_z=0.92, standup_settle_ticks=25)
+
+    def _slope_scan(uphill: bool) -> np.ndarray:
+        scan = np.zeros((V3_HEIGHT_SCAN_NX, V3_HEIGHT_SCAN_NY), dtype=np.float32)
+        t = math.tan(math.radians(15.0))
+        for ix in range(V3_HEIGHT_SCAN_NX):
+            for iy in range(V3_HEIGHT_SCAN_NY):
+                coord = (ix - 4) * 0.10 if uphill else (iy - 5) * 0.10
+                scan[ix, iy] = coord * t
+        return scan.reshape(-1)
+
+    for uphill in (True, False):
+        runner = DualPolicyCerebellumRunner(
+            spec=spec,
+            artifacts_root=tmp_path / "empty",
+            standup_onnx=su_folded,
+            locomotion_onnx=loco_neutral,
+            safety=safety,
+            blend_ticks=0,
+        )
+        s = _make_upright_sensors(spec, nq=model.nq, nv=model.nv)
+        qx = math.sqrt((1.0 - 0.966) * 0.5)
+        qw = math.sqrt((1.0 + 0.966) * 0.5)
+        s["qpos"][3:7] = np.array([qw, qx, 0.0, 0.0], dtype=np.float64)
+        s["qpos"][7 + 1] = 0.90
+        s["qpos"][7 + 3] = -1.44
+        s["height_scan"] = _slope_scan(uphill)
+        s["extero_valid"] = 1.0
+
+        seen_modes: list[list[float]] = []
+        orig_predict = runner.policies["standup"].predict
+
+        def _capture_predict(obs_arr: np.ndarray, _orig=orig_predict, _modes=seen_modes) -> np.ndarray:
+            cmd_s = V3_COMMAND_SLICE.start
+            _modes.append(obs_arr[cmd_s + 11 : cmd_s + 14].tolist())
+            return _orig(obs_arr)
+
+        runner.policies["standup"].predict = _capture_predict  # type: ignore[method-assign]
+        runner.trigger_standup()
+        for tick in range(1, 201):
+            _, tel = runner.step_velocity(s, vx=0.0)
+            assert tel.auto_standup_active is True
+            assert runner._standup_unfold_active is False
+            assert tel.extra["unstick_reflex_active"] is False
+            if tick >= 12:
+                assert runner._standup_in_calm_hold is True
+                assert seen_modes[-1] == [0.0, 0.0, 1.0]
+        assert runner._standup_attempt_ticks == 0
+
+        saw_unfold = False
+        handed_off = False
+        for _ in range(60):
+            tgt, tel = runner.step_velocity(s, vx=0.42)
+            if tel.auto_standup_active:
+                saw_unfold = saw_unfold or runner._standup_unfold_active
+                s["qpos"][7 + 1] = float(tgt[1])
+                s["qpos"][7 + 3] = float(tgt[3])
+            else:
+                assert runner.active_policy_slot == "locomotion"
+                handed_off = True
+                break
+        assert saw_unfold and handed_off
+
+    # Discrete 10 cm vertical step cliff across ix=4 must NOT hold in standup (RMS ~0.0245 > 0.020).
+    step_scan = np.zeros((V3_HEIGHT_SCAN_NX, V3_HEIGHT_SCAN_NY), dtype=np.float32)
+    step_scan[4:, :] = 0.10
+    step_deg, step_rms = _local_support_plane_slope(step_scan.reshape(-1), 1.0)
+    assert step_deg >= STANDUP_STEEP_SLOPE_HOLD_DEG
+    assert step_rms > STANDUP_STEEP_SLOPE_MAX_PLANE_RMS_M
+
+    runner_s = DualPolicyCerebellumRunner(
+        spec=spec,
+        artifacts_root=tmp_path / "empty",
+        standup_onnx=su_folded,
+        locomotion_onnx=loco_neutral,
+        safety=safety,
+        blend_ticks=0,
+    )
+    s_step = _make_upright_sensors(spec, nq=model.nq, nv=model.nv)
+    s_step["qpos"][7 + 1] = 0.90
+    s_step["qpos"][7 + 3] = -1.44
+    s_step["height_scan"] = step_scan.reshape(-1)
+    s_step["extero_valid"] = 1.0
+    runner_s.trigger_standup()
+    step_handed_off = False
+    for _ in range(60):
+        tgt, tel = runner_s.step_velocity(s_step, vx=0.0)
+        if tel.auto_standup_active:
+            s_step["qpos"][7 + 1] = float(tgt[1])
+            s_step["qpos"][7 + 3] = float(tgt[3])
+        else:
+            step_handed_off = True
+            break
+    assert step_handed_off is True
+
+    # Reactive anti-loop latch: idle re-fall within 150 ticks of standup exit holds calmly in
+    # StandUp with standup mode ([0,0,1]) until a motion command releases it.
+    runner_rl = DualPolicyCerebellumRunner(
+        spec=spec,
+        artifacts_root=tmp_path / "empty",
+        standup_onnx=su_folded,
+        locomotion_onnx=loco_neutral,
+        safety=safety,
+        auto_standup_enabled=True,
+        blend_ticks=0,
+    )
+    rl_modes: list[list[float]] = []
+    orig_rl_predict = runner_rl.policies["standup"].predict
+
+    def _capture_rl(obs_arr: np.ndarray) -> np.ndarray:
+        cmd_s = V3_COMMAND_SLICE.start
+        rl_modes.append(obs_arr[cmd_s + 11 : cmd_s + 14].tolist())
+        return orig_rl_predict(obs_arr)
+
+    runner_rl.policies["standup"].predict = _capture_rl  # type: ignore[method-assign]
+    s_rl = _make_upright_sensors(spec, nq=model.nq, nv=model.nv)
+    s_rl["qpos"][7 + 1] = 0.90
+    s_rl["qpos"][7 + 3] = -1.44
+    s_rl["height_scan"] = np.zeros(V3_HEIGHT_SCAN_NX * V3_HEIGHT_SCAN_NY, dtype=np.float32)
+    s_rl["extero_valid"] = 1.0
+    runner_rl.trigger_standup()
+    first_exit = False
+    for _ in range(60):
+        tgt, tel = runner_rl.step_velocity(s_rl, vx=0.0)
+        if tel.auto_standup_active:
+            s_rl["qpos"][7 + 1] = float(tgt[1])
+            s_rl["qpos"][7 + 3] = float(tgt[3])
+        else:
+            first_exit = True
+            break
+    assert first_exit is True
+    # Trigger idle re-fall within 150 ticks.
+    qx_f = math.sqrt((1.0 - 0.20) * 0.5)
+    qw_f = math.sqrt((1.0 + 0.20) * 0.5)
+    s_rl["qpos"][3:7] = np.array([qw_f, qx_f, 0.0, 0.0], dtype=np.float64)
+    for _ in range(safety.auto_standup_trigger_ticks):
+        runner_rl.step_velocity(s_rl, vx=0.0)
+    assert runner_rl._standup_active is True
+    assert runner_rl._standup_hold_until_motion is True
+    s_rl["qpos"][3:7] = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64)
+    s_rl["qpos"][7 + 1] = 0.90
+    s_rl["qpos"][7 + 3] = -1.44
+    for tick in range(1, 61):
+        _, tel = runner_rl.step_velocity(s_rl, vx=0.0)
+        assert tel.auto_standup_active is True
+        assert runner_rl._standup_unfold_active is False
+        if tick >= 12:
+            assert runner_rl._standup_in_calm_hold is True
+            assert rl_modes[-1] == [0.0, 0.0, 1.0]
+    released = False
+    for _ in range(60):
+        tgt, tel = runner_rl.step_velocity(s_rl, vx=0.42)
+        if tel.auto_standup_active:
+            s_rl["qpos"][7 + 1] = float(tgt[1])
+            s_rl["qpos"][7 + 3] = float(tgt[3])
+        else:
+            assert runner_rl._standup_hold_until_motion is False
+            assert runner_rl.active_policy_slot == "locomotion"
+            released = True
+            break
+    assert released is True
+
+
+def test_wedged_mid_tilt_stagnation_triggers_unstick_and_calm_hold_stays_immune(tmp_path: Path) -> None:
+    assert STUCK_WEDGED_ATTEMPT_TICKS == 150
+    assert STUCK_WEDGED_MAX_UP_Z_SPAN == pytest.approx(0.06)
+    assert STUCK_WEDGED_MAX_COM_H_SPAN_M == pytest.approx(0.025)
+
+    model = load_model("light")
+    spec = spec_for("light", model)
+    neutral = spec.neutral.astype(np.float32).copy()
+    neutral[V3_BEAK_AXIS] = 0.0
+    su_onnx = _export_const_v3_actor(tmp_path / "standup_v3.onnx", neutral)
+
+    runner = DualPolicyCerebellumRunner(
+        spec=spec,
+        artifacts_root=tmp_path / "empty",
+        standup_onnx=su_onnx,
+        safety=V3SafetyConfig(standup_recovery_up_z=0.92, standup_settle_ticks=3),
+        blend_ticks=0,
+    )
+
+    # Part 1: wedged pose in [0.70, 0.92) dead zone (up_z=0.756, com_h=0.26, one foot loaded).
+    wedged_up_z = 0.756
+    s_wedged = _make_fallen_sensors(spec, nq=model.nq, nv=model.nv, com_height_m=0.26)
+    qx_w = math.sqrt((1.0 - wedged_up_z) * 0.5)
+    qw_w = math.sqrt((1.0 + wedged_up_z) * 0.5)
+    s_wedged["qpos"][3:7] = np.array([qw_w, qx_w, 0.0, 0.0], dtype=np.float64)
+    s_wedged["foot_contact"] = np.array([1.0, 0.0], dtype=np.float32)
+
+    runner.trigger_standup()
+    for tick in range(1, STUCK_WEDGED_ATTEMPT_TICKS):
+        _, tel = runner.step_velocity(s_wedged, vx=0.45)
+        assert tel.auto_standup_active is True, f"tick={tick}"
+        assert tel.extra["unstick_reflex_active"] is False, f"tick={tick}"
+        assert tel.extra["standup_retry_count"] == 0, f"tick={tick}"
+
+    for r_idx in range(UNSTICK_REFLEX_TICKS):
+        targets, tel = runner.step_velocity(s_wedged, vx=0.45)
+        assert tel.extra["unstick_reflex_active"] is True, f"r_idx={r_idx}"
+        assert np.all(np.isfinite(targets))
+        assert targets[V3_BEAK_AXIS] == 0.0
+
+    assert runner.standup_retry_count == 1
+    assert runner.unstick_roll_sign == pytest.approx(-1.0)
+
+    # Part 2: smooth 15-deg slope calm hold stays 100% immune across 220 ticks.
+    runner.reset()
+    runner.trigger_standup()
+    slope_tan = math.tan(math.radians(15.0))
+    slope_scan = np.zeros(V3_HEIGHT_SCAN_NX * V3_HEIGHT_SCAN_NY, dtype=np.float32)
+    for ix in range(V3_HEIGHT_SCAN_NX):
+        x = (ix - 4) * 0.10
+        slope_scan[ix * V3_HEIGHT_SCAN_NY : (ix + 1) * V3_HEIGHT_SCAN_NY] = slope_tan * x
+
+    s_slope = _make_upright_sensors(spec, nq=model.nq, nv=model.nv)
+    qx_s = math.sqrt((1.0 - 0.94) * 0.5)
+    qw_s = math.sqrt((1.0 + 0.94) * 0.5)
+    s_slope["qpos"][3:7] = np.array([qw_s, qx_s, 0.0, 0.0], dtype=np.float64)
+    s_slope["com_height_m"] = 0.30
+    s_slope["foot_contact"] = np.array([1.0, 1.0], dtype=np.float32)
+    s_slope["height_scan"] = slope_scan
+    s_slope["extero_valid"] = 1.0
+
+    for tick in range(1, 221):
+        _, tel = runner.step_velocity(s_slope, vx=0.0)
+        assert tel.auto_standup_active is True, f"tick={tick}"
+        assert tel.extra["unstick_reflex_active"] is False, f"calm hold triggered unstick at tick={tick}"
+        assert tel.extra["standup_retry_count"] == 0, f"tick={tick}"
+
+
+def test_sprint_terrain_and_stability_fallback_with_hysteresis(tmp_path: Path) -> None:
+    model = load_model("light")
+    spec = spec_for("light", model)
+    neutral = spec.neutral.astype(np.float32).copy()
+    neutral[V3_BEAK_AXIS] = 0.0
+    art_root = tmp_path / "art_sprint_fb"
+    _export_const_v3_actor(art_root / "standup" / "standup_v3.onnx", neutral)
+    _export_const_v3_actor(art_root / "locomotion" / "locomotion_v3.onnx", neutral)
+    _export_const_v3_actor(art_root / "run" / "run_v3.onnx", neutral, phase_hz=DEFAULT_RUN_PHASE_HZ)
+
+    runner = DualPolicyCerebellumRunner(spec=spec, artifacts_root=art_root, blend_ticks=0)
+    flat = _make_upright_sensors(spec, nq=model.nq, nv=model.nv)
+
+    # Flat ramp scan (15 deg uphill) and 6 cm step scan
+    ramp_scan = np.zeros(V3_HEIGHT_SCAN_NX * V3_HEIGHT_SCAN_NY, dtype=np.float32)
+    slope_tan = math.tan(math.radians(15.0))
+    for ix in range(V3_HEIGHT_SCAN_NX):
+        x = (ix - 4) * 0.10
+        ramp_scan[ix * V3_HEIGHT_SCAN_NY : (ix + 1) * V3_HEIGHT_SCAN_NY] = -0.30 + slope_tan * x
+    ramp = _make_upright_sensors(spec, nq=model.nq, nv=model.nv)
+    ramp["height_scan"] = ramp_scan
+
+    step_scan = np.full(V3_HEIGHT_SCAN_NX * V3_HEIGHT_SCAN_NY, -0.30, dtype=np.float32)
+    step_scan[9 * V3_HEIGHT_SCAN_NY : 13 * V3_HEIGHT_SCAN_NY] = -0.24  # +6 cm step ahead
+    step_s = _make_upright_sensors(spec, nq=model.nq, nv=model.nv)
+    step_s["height_scan"] = step_scan
+
+    # 1) Flat ground enters RUN cleanly from STAND and stays unrestricted
+    _, tel_run = runner.step_velocity(flat, vx=0.85, sprint=True)
+    assert tel_run.extra["gait_state"] == "RUN"
+    assert tel_run.extra["active_policy"] == "run"
+
+    # 2) Hitting 15-deg ramp while sprinting enters RUN_DECEL then hands off to Walk <= 0.45 m/s
+    _, tel_dec = runner.step_velocity(ramp, vx=0.85, sprint=True)
+    assert tel_dec.extra["gait_state"] == "RUN_DECEL"
+    for _ in range(SPRINT_FALLBACK_COOLDOWN_TICKS):
+        _, tel_w = runner.step_velocity(ramp, vx=0.85, sprint=True)
+        if tel_w.extra["gait_state"] == "WALK":
+            break
+    assert tel_w.extra["gait_state"] == "WALK"
+    assert tel_w.extra["active_policy"] == "locomotion"
+    assert tel_w.cmd_vx <= SPRINT_FALLBACK_WALK_VX_MPS + 1e-6
+
+    # 3) Hysteresis cooldown refuses RUN re-entry immediately upon returning to flat ground
+    for _ in range(SPRINT_FALLBACK_COOLDOWN_TICKS - 1):
+        _, tel_cd = runner.step_velocity(flat, vx=0.85, sprint=True)
+        assert tel_cd.extra["gait_state"] == "WALK"
+        assert tel_cd.cmd_vx <= SPRINT_FALLBACK_WALK_VX_MPS + 1e-6
+    _, tel_re = runner.step_velocity(flat, vx=0.85, sprint=True)
+    assert tel_re.extra["gait_state"] == "SPRINT_GATHER"
+
+    # 4) 6 cm step immediately cancels SPRINT_GATHER back to WALK
+    _, tel_cancel = runner.step_velocity(step_s, vx=0.85, sprint=True)
+    assert tel_cancel.extra["gait_state"] == "WALK"
+    assert tel_cancel.cmd_vx <= SPRINT_FALLBACK_WALK_VX_MPS + 1e-6
+
+    # 5) Body instability (high |pitch_rate|) blocks sprint even when blind
+    runner.reset()
+    pitched = _make_upright_sensors(spec, nq=model.nq, nv=model.nv, extero_valid=0.0)
+    pitched["qvel"][4] = 4.2
+    _, tel_inst = runner.step_velocity(pitched, vx=0.85, sprint=True)
+    assert tel_inst.extra["gait_state"] == "WALK"
+    assert tel_inst.cmd_vx <= SPRINT_FALLBACK_WALK_VX_MPS + 1e-6
+
+
+def test_reverse_loco_to_omni_bridge_combo_clamp_and_exit_ramp(tmp_path: Path) -> None:
+    model = load_model("light")
+    spec = spec_for("light", model)
+    neutral = spec.neutral.astype(np.float32).copy()
+    neutral[V3_BEAK_AXIS] = 0.0
+    art_root = tmp_path / "art_rev_stab"
+    _export_const_v3_actor(art_root / "standup" / "standup_v3.onnx", neutral)
+    _export_const_v3_actor(art_root / "locomotion" / "locomotion_v3.onnx", neutral)
+    _export_beak_gated_v3_actor(art_root / "wbc" / "loco_manip_wbc_v3.onnx", neutral)
+
+    runner = DualPolicyCerebellumRunner(spec=spec, artifacts_root=art_root, blend_ticks=0)
+    upright = _make_upright_sensors(spec, nq=model.nq, nv=model.nv)
+
+    # 1) Sustained S ramps smoothly to -0.28 m/s (never raw -0.30 step)
+    cmds = []
+    for _ in range(15):
+        _, tel = runner.step_velocity(upright, vx=-0.30, vyaw=0.0)
+        assert tel.extra["active_policy"] == "loco_manip"
+        cmds.append(tel.cmd_vx)
+    assert cmds[0] == pytest.approx(-OMNI_VX_SLEW_PER_TICK, abs=1e-5)
+    assert cmds[-1] == pytest.approx(-OMNI_PURE_MAX_REVERSE_VX_MPS, abs=1e-5)
+
+    # 2) Combo S+D clamps strictly inside loco_manip training envelope
+    for _ in range(5):
+        _, tel_sd = runner.step_velocity(upright, vx=-0.30, vyaw=-0.55)
+    assert tel_sd.cmd_vx >= -OMNI_COMBO_MAX_REVERSE_VX_MPS - 1e-5
+    assert tel_sd.cmd_vyaw == pytest.approx(-OMNI_REVERSE_MAX_ABS_VYAW_RAD_S, abs=1e-5)
+
+    # 3) Instant S -> W holds loco_manip in Stand (vx=0.0, NEVER +0.45!) then ramps locomotion 0 -> +0.45
+    rev_s = _make_upright_sensors(spec, nq=model.nq, nv=model.nv)
+    rev_s["qvel"][0] = -0.35
+    runner.step_velocity(rev_s, vx=-0.30)
+    _, tel_br = runner.step_velocity(rev_s, vx=0.45)
+    assert tel_br.extra["active_policy"] == "loco_manip"
+    assert tel_br.policy_mode == "stand"
+    assert tel_br.cmd_vx == pytest.approx(0.0)
+
+    stopped_s = _make_upright_sensors(spec, nq=model.nq, nv=model.nv)
+    stopped_s["qvel"][0] = 0.02
+    ramp_vxs: list[float] = []
+    for _ in range(45):
+        _, tel_w = runner.step_velocity(stopped_s, vx=0.45)
+        if tel_w.extra["active_policy"] == "locomotion":
+            ramp_vxs.append(tel_w.cmd_vx)
+        if len(ramp_vxs) >= OMNI_EXIT_WALK_RAMP_TICKS:
+            break
+    assert len(ramp_vxs) == OMNI_EXIT_WALK_RAMP_TICKS
+    assert ramp_vxs[0] < 0.10
+    assert ramp_vxs[-1] == pytest.approx(0.45, abs=1e-5)
+
+    # 4) Instant W -> S while moving forward triggers LOCO_TO_OMNI braking bridge on locomotion
+    fwd_s = _make_upright_sensors(spec, nq=model.nq, nv=model.nv)
+    fwd_s["qvel"][0] = 0.40
+    runner.step_velocity(fwd_s, vx=0.45)
+    _, tel_l2o = runner.step_velocity(fwd_s, vx=-0.30)
+    assert tel_l2o.extra["active_policy"] == "locomotion"
+    assert tel_l2o.policy_mode == "stand"
+    assert tel_l2o.cmd_vx == pytest.approx(0.0)
+
+    slow_s = _make_upright_sensors(spec, nq=model.nq, nv=model.nv)
+    slow_s["qvel"][0] = 0.02
+    entered_omni = False
+    for _ in range(15):
+        _, tel_o = runner.step_velocity(slow_s, vx=-0.30)
+        if tel_o.extra["active_policy"] == "loco_manip":
+            assert tel_o.cmd_vx == pytest.approx(-OMNI_VX_SLEW_PER_TICK, abs=1e-5)
+            entered_omni = True
+            break
+    assert entered_omni is True
+
+
+
 
 
 

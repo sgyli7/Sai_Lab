@@ -9,6 +9,8 @@ use bevy::{
     },
     prelude::*,
     text::{EditableText, EditableTextSystems, TextCursorStyle},
+    ui::Pressed,
+    ui_widgets::{Button as UiButton, ButtonPlugin},
 };
 
 #[derive(Message, Debug, Clone, PartialEq, Eq)]
@@ -86,6 +88,9 @@ impl Plugin for TaskUiPlugin {
     fn build(&self, app: &mut App) {
         if !app.is_plugin_added::<TabNavigationPlugin>() {
             app.add_plugins(TabNavigationPlugin);
+        }
+        if !app.is_plugin_added::<ButtonPlugin>() {
+            app.add_plugins(ButtonPlugin);
         }
         app.init_resource::<TaskUiStatus>()
             .init_resource::<TaskUiPresentation>()
@@ -200,7 +205,7 @@ fn setup_ui(
     ] {
         let entity = commands
             .spawn((
-                Button,
+                UiButton,
                 button,
                 Node {
                     padding: UiRect::axes(px(12), px(8)),
@@ -241,7 +246,7 @@ fn setup_ui(
 }
 
 fn user_actions(
-    buttons: Query<(&Interaction, &TaskButton), Changed<Interaction>>,
+    buttons: Query<&TaskButton, Added<Pressed>>,
     editor: Query<(Entity, &EditableText), With<TaskEditor>>,
     keyboard: Res<ButtonInput<KeyCode>>,
     focus: Res<InputFocus>,
@@ -257,10 +262,7 @@ fn user_actions(
         && (keyboard.pressed(KeyCode::ControlLeft) || keyboard.pressed(KeyCode::ControlRight));
     let mut stop = keyboard.just_pressed(KeyCode::Escape);
     let mut reset = false;
-    for (interaction, button) in &buttons {
-        if *interaction != Interaction::Pressed {
-            continue;
-        }
+    for button in &buttons {
         match button {
             TaskButton::Start => start = true,
             TaskButton::Stop => stop = true,

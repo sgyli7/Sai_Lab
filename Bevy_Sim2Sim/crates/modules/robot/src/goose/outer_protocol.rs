@@ -8,8 +8,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::goose::contract::{
-    GooseCommand, GooseMode, V3_BEAK_MAX_RAD, V3_BEAK_MIN_RAD, V3_HEIGHT_SCAN_DIM,
-    V3_HEIGHT_SCAN_NX, V3_HEIGHT_SCAN_NY, V3_HEIGHT_SCAN_STEP_M, V3_NOMINAL_TARGET_COM_HEIGHT_M,
+    GooseCommand, GooseMode, V3_BEAK_MAX_RAD, V3_BEAK_MIN_RAD, V3_COMMAND_START,
+    V3_HEIGHT_SCAN_DIM, V3_HEIGHT_SCAN_NX, V3_HEIGHT_SCAN_NY, V3_HEIGHT_SCAN_STEP_M,
+    V3_NOMINAL_TARGET_COM_HEIGHT_M,
 };
 
 /// Canonical schema version stamped on every [`System15State`] JSON snapshot.
@@ -33,12 +34,65 @@ pub const SKILL_PICKUP: &str = "pickup";
 /// Reserved canonical skill slot name for future dynamic jump maneuvers.
 pub const SKILL_JUMP: &str = "jump";
 
+/// Optional V3 skill slot name for 1.85 Hz dynamic sprint & cyclic-clock braking (`run/run_v3.onnx`).
+pub const SKILL_RUN: &str = "run";
+
+/// Optional V3 skill slot name for HOMIE+FALCON+HiWET loco-manipulation WBC (`wbc/loco_manip_wbc_v3.onnx`).
+pub const SKILL_LOCO_MANIP: &str = "loco_manip";
+
 /// Canonical fallback skill label when no actor is mounted for a requested skill.
 pub const SKILL_NEUTRAL_HOLD: &str = "neutral_hold";
 
-/// Ordered list of canonical V3 runtime skill names.
+/// Ordered list of canonical V3 runtime skill names (unchanged for V3 ABI §6 compatibility).
 pub const CANONICAL_V3_SKILLS: [&str; 4] =
     [SKILL_STANDUP, SKILL_LOCOMOTION, SKILL_PICKUP, SKILL_JUMP];
+
+/// Ordered list of optional Wave 7+ V3 runtime skill names discovered alongside canonical slots.
+pub const OPTIONAL_V3_SKILLS: [&str; 2] = [SKILL_RUN, SKILL_LOCO_MANIP];
+
+/// Index of `cmd[10]` inside the 14-D `v3_command` vector (`reserved_jump` or `target_torso_pitch_rad`).
+pub const V3_CMD10_INDEX: usize = 10;
+
+/// Absolute index of `cmd[10]` inside the 458-D V3 observation vector (`obs[266]`).
+pub const V3_OBS_TORSO_PITCH_IDX: usize = V3_COMMAND_START + V3_CMD10_INDEX;
+
+/// Minimum allowed `target_torso_pitch_rad` forwarded on `cmd[10]` for `loco_manip` (rad).
+pub const LOCO_MANIP_TORSO_PITCH_MIN_RAD: f32 = -0.10;
+
+/// Maximum allowed `target_torso_pitch_rad` forwarded on `cmd[10]` for `loco_manip` (rad).
+pub const LOCO_MANIP_TORSO_PITCH_MAX_RAD: f32 = 0.65;
+
+/// Resolves ABI `cmd[10]` (`obs[266]`): legacy `reserved_jump` or WBC `target_torso_pitch_rad`.
+///
+/// Mirrors Python `v3/runtime/protocol.py:resolve_cmd10_scalar`: rejects non-finite values and
+/// contradictory non-zero `reserved_jump` vs `target_torso_pitch_rad` inputs.
+pub fn resolve_cmd10_scalar(
+    reserved_jump: f32,
+    target_torso_pitch_rad: Option<f32>,
+    clamp_torso_pitch: bool,
+) -> Result<f32, String> {
+    if !reserved_jump.is_finite() {
+        return Err(format!(
+            "reserved_jump must be finite, got {reserved_jump}"
+        ));
+    }
+    let Some(tp) = target_torso_pitch_rad else {
+        return Ok(reserved_jump);
+    };
+    if !tp.is_finite() {
+        return Err(format!("target_torso_pitch_rad must be finite, got {tp}"));
+    }
+    if reserved_jump.abs() > 1.0e-9 && (reserved_jump - tp).abs() > 1.0e-6 {
+        return Err(format!(
+            "Conflicting cmd[10] inputs: reserved_jump={reserved_jump} vs target_torso_pitch_rad={tp}"
+        ));
+    }
+    if clamp_torso_pitch {
+        Ok(tp.clamp(LOCO_MANIP_TORSO_PITCH_MIN_RAD, LOCO_MANIP_TORSO_PITCH_MAX_RAD))
+    } else {
+        Ok(tp)
+    }
+}
 
 /// Exact top-level JSON key order required by `V3_ABI_SPEC.md` §6.4 (`goose-v3-sys15-v1`).
 pub const SYSTEM15_TOP_LEVEL_KEYS: [&str; 23] = [

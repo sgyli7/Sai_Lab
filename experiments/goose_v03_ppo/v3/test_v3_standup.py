@@ -1732,3 +1732,262 @@ def test_v3_standup_s12_in_stand_gating_jitter_kipup_void_and_cliff4_mining(tmp_
         assert float((ex_loaded - ex_raw).abs().max().item()) == 0.0
         assert float(ex_loaded.norm().item()) > 3.0
         assert float(ppo_s12.actor.distribution.log_std_param.detach().exp().mean().item()) == pytest.approx(0.036, abs=1e-5)
+
+
+def test_standup_belly_sit_exploit_closure_and_kipup_reg_floor(tmp_path: Path) -> None:
+    """Verify belly-sit loophole closure (up=0.90, com_h=0.20, other_force=118N, age=150) & kip-up reg floor."""
+    from experiments.goose_v03_ppo.v3.standup.fixtures import generate_standup_fixtures
+
+    fix_path = tmp_path / "belly_sit_smoke.npz"
+    generate_standup_fixtures(fix_path, seed=17, fast_smoke=True, workers=1, variant="r2")
+
+    spec = spec_for("light", load_model("light"))
+
+    class _MockWorld:
+        def __init__(self, num_envs: int = 4) -> None:
+            self.device = "cpu"
+            self.num_envs = num_envs
+            self.spec = spec
+            self.mass = "light"
+            self.layout = SimpleNamespace(tiles=[SimpleNamespace(tile_id="flat_micro", center_xy=(0.0, 0.0))])
+            self.qpos = torch.zeros((num_envs, 27), dtype=torch.float32)
+            self.qpos[:, 3] = 1.0
+            self.qvel = torch.zeros((num_envs, 26), dtype=torch.float32)
+            self.torso_com = torch.zeros((num_envs, 3), dtype=torch.float32)
+            self.torso_com[:, 2] = 0.32
+            self.torso_xipos = self.torso_com.clone()
+            self.torso_rot = torch.eye(3, dtype=torch.float32).unsqueeze(0).repeat(num_envs, 1, 1)
+            self.foot_pos = torch.zeros((num_envs, 2, 3), dtype=torch.float32)
+            self.foot_pos[:, 0, 1] = -0.135
+            self.foot_pos[:, 1, 1] = 0.135
+            self.foot_up = torch.ones((num_envs, 2), dtype=torch.float32)
+            self.raw_height_scan = torch.full((num_envs, V3_HEIGHT_SCAN_DIM), -0.012, dtype=torch.float32)
+            self.foot_load_sub = torch.full((num_envs, 2, 2), 60.0, dtype=torch.float32)
+            self.foot_normal_sub = torch.full((num_envs, 2, 2), 60.0, dtype=torch.float32)
+            self.head_bill_force_sub = torch.zeros((num_envs, 2), dtype=torch.float32)
+            self.other_force_sub = torch.zeros((num_envs, 2), dtype=torch.float32)
+            self.torso_xipos_z_sub = torch.full((num_envs, 2), 0.32, dtype=torch.float32)
+            self.head_z_sub = torch.full((num_envs, 2), 0.55, dtype=torch.float32)
+            self.self_pen_sub = torch.zeros((num_envs, 2), dtype=torch.float32)
+            self.rom_excess_sub = torch.zeros((num_envs, 2), dtype=torch.float32)
+            self.pos_power_sub = torch.full((num_envs, 2), 50.0, dtype=torch.float32)
+            self.thermal = torch.zeros((num_envs, V3_N_JOINTS), dtype=torch.float32)
+            self.leg_guard_gain = torch.ones((num_envs, 12), dtype=torch.float32)
+            self.env_friction_scale = torch.ones(num_envs, dtype=torch.float32)
+            self.env_damping_scale = torch.ones(num_envs, dtype=torch.float32)
+            self.invalid = torch.zeros(num_envs, dtype=torch.bool)
+            self.overflow = torch.zeros(num_envs, dtype=torch.int32)
+            self.sensor_dr = SimpleNamespace(env_blind=torch.zeros(num_envs, dtype=torch.bool))
+
+        def set_torso_wrench(self, wrench: torch.Tensor) -> None:
+            del wrench
+
+        def reset(self, mask: torch.Tensor, poses: torch.Tensor, vels: torch.Tensor, *, tile_ids=None) -> None:
+            del tile_ids
+            self.qpos[mask] = poses[mask]
+            self.qvel[mask] = vels[mask]
+            self.torso_com[mask, :2] = poses[mask, :2]
+            self.torso_xipos[mask] = self.torso_com[mask]
+
+        def step(self, target: torch.Tensor, *, apply_sensor_dr: bool = True, apply_dynamic_perturb: bool = False):
+            del target, apply_sensor_dr, apply_dynamic_perturb
+            return torch.ones((self.num_envs, 1), dtype=torch.float32), self.raw_height_scan.clone()
+
+        def snapshot(self) -> dict:
+            return {"qpos": self.qpos.clone(), "qvel": self.qvel.clone()}
+
+        def restore(self, state: dict) -> None:
+            self.qpos.copy_(state["qpos"])
+            self.qvel.copy_(state["qvel"])
+
+    world = _MockWorld(num_envs=4)
+    task = V3HostStandupTask(
+        world,
+        fixtures_path=fix_path,
+        polish_mode=False,
+        use_dual_critic=True,
+        dual_critic_reg_weight=0.20,
+        disable_pull=True,
+        seed=17,
+    )
+    task.set_progress(1.0)
+    task.curr_level = 0.0
+    task.tier_stand_ema.zero_()
+    task.tier_up85_ema.zero_()
+    task.hb_unloaded[:] = True
+    task.passive_free[:] = True
+    task.init_excess[:] = 0.0
+    task.init_xy[:] = 0.0
+    task.age[:] = 150
+    task.best_com_h[:] = 0.35
+    task.best_up[:] = 1.0
+    world.qpos[:, :2] = 0.0
+    world.qpos[:, 2] = 0.012
+    world.qpos[:, task.qadr] = task.stand_ref_q[None, :]
+    world.raw_height_scan[:] = -0.012  # floor_z == 0.0
+    world.qvel[:] = 0.0
+    world.head_bill_force_sub[:] = 0.0
+    world.rom_excess_sub[:] = 0.0
+    world.self_pen_sub[:] = 0.0
+    world.torso_rot[:] = torch.eye(3).unsqueeze(0).repeat(4, 1, 1)
+
+    # Env 0: Belly-sit exploit (up=0.90, com_h=0.20, other_force=118 N, age=150, qd=0)
+    task.in_stand_mode[0] = False
+    world.torso_rot[0, 2, 2] = 0.90
+    world.torso_com[0, 2] = 0.20
+    world.torso_xipos[0, 2] = 0.20
+    world.torso_xipos_z_sub[0, :] = 0.20
+    world.other_force_sub[0, :] = 118.0
+    world.foot_load_sub[0, :, :] = 10.0
+    world.foot_normal_sub[0, :, :] = 10.0
+
+    # Env 1: Clean upright standing on_feet_only (up=0.98, com_h=0.32, other_force=0 N)
+    task.in_stand_mode[1] = True
+    world.torso_rot[1, 2, 2] = 0.98
+    world.torso_com[1, 2] = 0.32
+    world.torso_xipos[1, 2] = 0.32
+    world.torso_xipos_z_sub[1, :] = 0.32
+    world.other_force_sub[1, :] = 0.0
+    world.foot_load_sub[1, :, :] = 60.0
+    world.foot_normal_sub[1, :, :] = 60.0
+
+    # Env 2 (kip-up) vs Env 3 (in_stand_mode): same large ROM+SP spike -> Env 2 rew_reg floored at -1.25, Env 3 unclipped < -2.0
+    task.in_stand_mode[2] = False
+    task.in_stand_mode[3] = True
+    world.torso_com[2:, 2] = 0.30
+    world.torso_xipos[2:, 2] = 0.30
+    world.torso_xipos_z_sub[2:, :] = 0.30
+    world.other_force_sub[2:, :] = 0.0
+    world.rom_excess_sub[2:, :] = 0.30
+    world.self_pen_sub[2:, :] = -0.02
+    task.prev_com.copy_(world.torso_com)
+
+    _, _, rew, _, _, stats = task.step(torch.zeros((4, V3_N_JOINTS), dtype=torch.float32))
+    # Belly-sit Env 0 triggers stuck_on_floor & stagnant -> negative rew_task and strictly beaten by standing Env 1!
+    assert float(stats["rew_task"][0].item()) <= -0.45 + 1e-5, f"Belly-sit must lose stuck_on_floor+stagnant: {stats['rew_task'][0]}"
+    assert float(rew[1].item()) > float(rew[0].item()) + 4.0, f"Standing ({rew[1]:.2f}) must crush belly-sit ({rew[0]:.2f})"
+    # Kip-up reg floor >= -1.25 vs unclipped stand-mode reg < -2.0
+    assert float(stats["rew_reg"][2].item()) >= -1.25 - 1e-5, f"Kip-up rew_reg must be floored at -1.25: {stats['rew_reg'][2]}"
+    assert float(stats["rew_reg"][3].item()) < -2.0, f"Stand-mode rew_reg should remain unclipped: {stats['rew_reg'][3]}"
+    # Forced progress curriculum cap stays <= 0.35 when tier EMAs are 0
+    assert float(task.curr_level) <= 0.35 + 1e-6
+
+
+def test_r3e_slope15_wide_fixtures_and_slope_polish_task(tmp_path: Path) -> None:
+    from .terrain_arena import SLOPE_15DEG_WIDE_ARENA_CENTER_XY, build_v3_arena_model
+
+    cats = V3_TERRAIN_CATEGORIES + ("slope_15deg_wide",)
+    model, layout = build_v3_arena_model("light", categories=cats, seed=17)
+    assert "slope_15deg_wide" in layout.tile_by_id
+    tile = layout.tile_by_id["slope_15deg_wide"]
+    assert tile.center_xy == SLOPE_15DEG_WIDE_ARENA_CENTER_XY
+    assert tile.category == "slopes_multi"
+    assert model.nhfield == 0
+
+    fix_path = tmp_path / "fixtures_r3e_smoke.npz"
+    out_fix = generate_standup_fixtures(fix_path, seed=17, fast_smoke=True, workers=1, variant="r3e")
+    assert out_fix.is_file()
+    bank = load_standup_fixtures(out_fix)
+    assert str(bank["variant"]) == "r3e"
+    assert len(bank["categories"]) == 13
+    assert bank["categories"][12] == "slope_15deg_wide"
+    n_slope15 = int(np.sum(bank["tile_idx"] == 12))
+    assert n_slope15 >= 1, f"Expected settled slope_15deg_wide fixtures in fast_smoke, got {n_slope15}"
+
+    class _MockWorld13:
+        def __init__(self, num_envs: int = 4) -> None:
+            self.device = "cpu"
+            self.num_envs = num_envs
+            self.mass = "light"
+            self.spec = spec_for("light", load_model("light"))
+            self.layout = layout
+            self.qpos = torch.zeros((num_envs, 27), dtype=torch.float32)
+            self.qpos[:, 3] = 1.0
+            self.qvel = torch.zeros((num_envs, 26), dtype=torch.float32)
+            self.torso_com = torch.zeros((num_envs, 3), dtype=torch.float32)
+            self.torso_xipos = torch.zeros((num_envs, 3), dtype=torch.float32)
+            self.torso_rot = torch.eye(3).unsqueeze(0).repeat(num_envs, 1, 1)
+            self.foot_pos = torch.zeros((num_envs, 2, 3), dtype=torch.float32)
+            self.foot_up = torch.ones((num_envs, 2), dtype=torch.float32)
+            self.foot_load_sub = torch.full((num_envs, 2, 2), 60.0, dtype=torch.float32)
+            self.foot_normal_sub = torch.full((num_envs, 2, 2), 60.0, dtype=torch.float32)
+            self.head_bill_force_sub = torch.zeros((num_envs, 2), dtype=torch.float32)
+            self.other_force_sub = torch.zeros((num_envs, 2), dtype=torch.float32)
+            self.self_pen_sub = torch.zeros((num_envs, 2), dtype=torch.float32)
+            self.rom_excess_sub = torch.zeros((num_envs, 2), dtype=torch.float32)
+            self.torso_xipos_z_sub = torch.full((num_envs, 2), 0.32, dtype=torch.float32)
+            self.head_z_sub = torch.full((num_envs, 2), 0.50, dtype=torch.float32)
+            self.pos_power_sub = torch.zeros((num_envs, 2), dtype=torch.float32)
+            self.raw_height_scan = torch.zeros((num_envs, V3_HEIGHT_SCAN_DIM), dtype=torch.float32)
+            self.thermal = torch.zeros((num_envs, V3_N_JOINTS), dtype=torch.float32)
+            self.leg_guard_gain = torch.ones((num_envs, 12), dtype=torch.float32)
+            self.env_friction_scale = torch.ones(num_envs, dtype=torch.float32)
+            self.env_damping_scale = torch.ones(num_envs, dtype=torch.float32)
+            self.invalid = torch.zeros(num_envs, dtype=torch.bool)
+            self.overflow = torch.zeros(num_envs, dtype=torch.int32)
+            self.sensor_dr = SimpleNamespace(env_blind=torch.zeros(num_envs, dtype=torch.bool))
+
+        def set_torso_wrench(self, wrench: torch.Tensor) -> None:
+            del wrench
+
+        def reset(self, mask: torch.Tensor, poses: torch.Tensor, vels: torch.Tensor, *, tile_ids=None) -> None:
+            del tile_ids
+            self.qpos[mask] = poses[mask]
+            self.qvel[mask] = vels[mask]
+            self.torso_com[mask, :2] = poses[mask, :2]
+            self.torso_xipos[mask] = self.torso_com[mask]
+
+        def step(self, target: torch.Tensor, *, apply_sensor_dr: bool = True, apply_dynamic_perturb: bool = False):
+            del target, apply_sensor_dr, apply_dynamic_perturb
+            return torch.ones((self.num_envs, 1), dtype=torch.float32), self.raw_height_scan.clone()
+
+        def snapshot(self) -> dict:
+            return {"qpos": self.qpos.clone(), "qvel": self.qvel.clone()}
+
+        def restore(self, state: dict) -> None:
+            self.qpos.copy_(state["qpos"])
+            self.qvel.copy_(state["qvel"])
+
+    world = _MockWorld13(num_envs=4)
+    task = V3HostStandupTask(
+        world,
+        fixtures_path=fix_path,
+        episode_s=14.0,
+        slope_polish=True,
+        use_dual_critic=True,
+        disable_pull=True,
+        seed=17,
+    )
+    assert task.num_cats == 13
+    assert task.slope15_wide_cat_id == 12
+    assert task.episode_ticks == 700
+    # Verify offset for slope_15deg_wide is 0 when running in the 13-tile arena
+    assert torch.allclose(task.cat_offset_xy[12], torch.zeros(2))
+    # Verify slope_polish keeps command mode strictly [0, 0, 1] even when in_stand_mode is True
+    task.in_stand_mode[:] = True
+    task._update_command(torch.ones(4, dtype=torch.bool))
+    assert torch.allclose(task.command[:, 11:14], torch.tensor([[0.0, 0.0, 1.0]]).expand(4, 3))
+    # Verify slope_polish allows stand_tick_ok even when neck is folded (upper_unfold_ok=False)
+    task.in_stand_mode[:] = False
+    task.stand_stable_ticks[:] = STAND_STABLE_TICKS - 1
+    world.qpos[:, 2] = 0.012
+    world.qpos[:, task.qadr] = task.stand_ref_q[None, :]
+    world.qpos[:, task.qadr[1]] = 0.85  # folded neck
+    world.qpos[:, task.qadr[3]] = -1.20
+    world.raw_height_scan[:] = -0.012
+    world.qvel[:] = 0.0
+    world.torso_rot[:] = torch.eye(3).unsqueeze(0).repeat(4, 1, 1)
+    world.torso_com[:, 2] = 0.32
+    world.torso_xipos[:, 2] = 0.32
+    world.torso_xipos_z_sub[:] = 0.32
+    world.other_force_sub[:] = 0.0
+    world.head_bill_force_sub[:] = 0.0
+    world.foot_load_sub[:] = 60.0
+    world.foot_normal_sub[:] = 60.0
+    task.env_cat_id[0] = 12  # ensure slope_15deg_wide branch is exercised
+    obs, _, rew, _, _, stats = task.step(torch.zeros((4, V3_N_JOINTS), dtype=torch.float32))
+    assert bool(torch.isfinite(obs["actor"]).all())
+    assert bool(torch.isfinite(rew).all())
+    assert bool(task.in_stand_mode.all()), "slope_polish must enter in_stand_mode even with folded neck"
+    assert torch.allclose(task.command[:, 11:14], torch.tensor([[0.0, 0.0, 1.0]]).expand(4, 3))
+    assert "tile_slope_15deg_wide_stand_mean" in stats

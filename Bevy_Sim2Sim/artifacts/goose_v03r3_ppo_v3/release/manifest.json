@@ -1,10 +1,10 @@
 {
   "schema": "goose-v3-release-manifest-v1",
-  "generated_at": "2026-12-19",
+  "generated_at": "2026-12-22",
   "abi_version": 3,
   "obs_dim": 458,
   "action_dim": 18,
-  "physics_hz": 100,
+  "physics_hz": 200,
   "policy_hz": 50,
   "implicit_kd": true,
   "architecture": "RUA (Layer 1 50/100 Hz Perceptive PPO Cerebellum + Layer 2 System 1.5 + Layer 3 Event-Driven RUA; VLA deprecated)",
@@ -21,73 +21,122 @@
     "standup": {
       "onnx_path": "standup/standup_v3.onnx",
       "policy_json": "standup/policy_v3.json",
-      "sha256": "d75b665f0f5e62e638b31e170cb2d5b25f16d7dd4351ecca59e18b8e8f56a339",
-      "bytes": 2154254,
+      "sha256": "c262c118d6b0318f4a17e213963ea59593a3fa747e2b11fb9a3c71be7f581bac",
+      "bytes": 2263205,
       "phase_hz": null,
-      "source_run": "standup/host_v3_s11",
-      "source_checkpoint": "best_actor.onnx",
+      "source_run": "standup/standup_v3_r3e_s42",
+      "source_checkpoint": "checkpoints/actor_u0240.onnx (u=240)",
       "eval_receipts": [
-        "standup/host_v3_s11/eval_best_240.json"
+        "infra/jolt_torture_suite_report.json"
       ],
       "verified_metrics": {
-        "cpu_240_trials": {
-          "count": 240,
-          "recovered_rate": 0.7625,
-          "held_10s_rate": 0.7583,
-          "functional_stand_rate": 0.6542,
-          "strict_pass_rate": 0.2292,
-          "complex_8_functional_stand_rate": 0.7,
-          "hb_ok_rate": 0.8208,
-          "self_pen_ok_rate": 0.775,
-          "hold_rom_ok_rate": 0.9917,
-          "kipup_rom_ok_rate": 0.3333,
-          "void_fell_rate": 0.1,
-          "median_recovery_s": 2.24
-        }
+        "jolt_200hz_suite_a_100_falls": {
+          "total_falls": 100,
+          "total_recovery_rate": 0.86,
+          "first_attempt_recovery_rate": 0.64,
+          "stuck_deadlock_rate": 0.0,
+          "post_handoff_refall_rate": 0.15,
+          "post_handoff_loop_rate": 0.0,
+          "flat_rigid_refalls": 0,
+          "median_recovery_s": 3.1599998,
+          "by_surface": {
+            "flat_rigid": 1.0,
+            "slope_15deg": 0.48,
+            "step_edge_8_12cm": 1.0,
+            "soft_soil_trench_berm": 0.96
+          }
+        },
+        "jolt_sim2sim_gate_7_of_7": true
       },
       "known_limitations": [
-        "Standard_4 group functional_stand_rate is 56.25%; kipup transient ROM pass rate is 33.33% while settled hold ROM pass rate is 99.17%.",
-        "Void fall off elevated narrow tiles occurs in 10.0% (24/240) of trials."
+        "15-deg continuous static slope hold after random folded-leg drop is 48% (12/25) in Jolt Suite A (flat_rigid=100%, step_edge_8_12cm=100%, soft_soil_trench_berm=96%)."
       ]
     },
     "locomotion": {
       "onnx_path": "locomotion/locomotion_v3.onnx",
       "policy_json": "locomotion/policy_v3.json",
-      "sha256": "e88004be79f5c60b0c9a496f625e5825604e9b9adf22974bfeddacab821d3611",
-      "bytes": 1960539,
+      "sha256": "d61be79869dca4f49ebd5cf55c637055dd62f9f89ab498c99e0f384f8d9a3454",
+      "bytes": 2263243,
       "phase_hz": 0.95,
-      "source_run": "locomotion/walk_v3_s15",
-      "source_checkpoint": "best_actor.onnx (u=1116)",
+      "source_run": "locomotion/loco_v3_r3h_s42_stair_slope",
+      "source_checkpoint": "checkpoints/actor_u0200.onnx (u=200)",
       "eval_receipts": [
-        "locomotion/walk_v3_s15/eval_best_open_rough_flat.json",
-        "locomotion/walk_v3_s15/eval_best_standard.json"
+        "infra/jolt_torture_suite_report.json"
       ],
       "verified_metrics": {
-        "open_rough_flat_4_trials": {
-          "count": 4,
-          "survived_rate": 1.0,
-          "mean_traversal_m": 4.0699,
-          "mean_cadence_steps_per_s": 3.0,
-          "mean_stride_advance_mm": 118.64,
-          "mean_foot_sep_x_p95_mm": 206.68,
-          "W_fwd_stride_mm_range": [
-            121.0,
-            124.0
-          ],
-          "dynamic_perturb_perc_survived_s": 8.0
+        "jolt_200hz_suite_b_ramps": {
+          "count": 10,
+          "pass_rate": 1.0,
+          "light_pass_rate": 1.0,
+          "heavy_pass_rate": 1.0
         },
-        "standard_48_trials": {
-          "count": 48,
-          "survived_rate": 0.1667,
-          "not_stalled_rate": 0.25,
-          "functional_pass_rate": 0.0208,
-          "strict_pass_rate": 0.0208,
-          "strict_winner": "standup_clutter_heavy_perceptive (rom=0.00045)"
-        }
+        "jolt_200hz_suite_c_stairs": {
+          "count": 10,
+          "pass_rate": 0.8,
+          "light_pass_rate": 0.6,
+          "heavy_pass_rate": 1.0
+        },
+        "jolt_200hz_suite_d_gaps_ab": {
+          "count": 40,
+          "perceptive_pass_rate": 0.9,
+          "blind_pass_rate": 0.35
+        },
+        "jolt_200hz_suite_e_flat_regression": {
+          "all_passed": true,
+          "walk": [
+            {
+              "variant": "light",
+              "forward_travel_m": 4.4461750658513655,
+              "forward_speed_mps": 0.4446175,
+              "step_events": 27,
+              "cadence_hz": 2.7,
+              "stride_length_m": 0.16467315,
+              "min_up_z": 0.9753441,
+              "end_up_z": 0.9836747,
+              "passed": true
+            },
+            {
+              "variant": "heavy",
+              "forward_travel_m": 4.295658892077462,
+              "forward_speed_mps": 0.4295659,
+              "step_events": 26,
+              "cadence_hz": 2.6,
+              "stride_length_m": 0.16521765,
+              "min_up_z": 0.97262585,
+              "end_up_z": 0.9871699,
+              "passed": true
+            }
+          ],
+          "sprint_brake": [
+            {
+              "variant": "light",
+              "mean_sprint_speed_mps": 0.88550276,
+              "peak_speed_mps": 1.8767323,
+              "entered_run": true,
+              "entered_run_decel_cyclic": true,
+              "min_up_z": 0.96098703,
+              "end_up_z": 0.9958874,
+              "end_speed_mps": 0.0031807448,
+              "passed": true
+            },
+            {
+              "variant": "heavy",
+              "mean_sprint_speed_mps": 0.8712594,
+              "peak_speed_mps": 1.921305,
+              "entered_run": true,
+              "entered_run_decel_cyclic": true,
+              "min_up_z": 0.96692294,
+              "end_up_z": 0.9952216,
+              "end_speed_mps": 0.0040355143,
+              "passed": true
+            }
+          ]
+        },
+        "hard_gates_passed": true,
+        "jolt_sim2sim_gate_7_of_7": true
       },
       "known_limitations": [
-        "Solo walk_v3_s15 fails on steep slopes, stairs, stepping stones, and gaps (0/2 each in regression).",
-        "Solo walk_v3_s15 S reverse (fails 0.30s), E strafe (fails 1.26-2.18s), and C crouch (0.000m drop) are mitigated in 3C/RUA runtime by N-skill omni routing to loco_manip_wbc_v3."
+        "Solo locomotion S reverse / Q/E strafe / C crouch continue to route via N-skill runtime to loco_manip_wbc_v3."
       ]
     },
     "run": {

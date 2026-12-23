@@ -1,0 +1,77 @@
+{
+  "worker": "v3_r3b_terrain_pack",
+  "tiers": [
+    "A100",
+    "L4",
+    "G4",
+    "T4"
+  ],
+  "max_concurrent": 2,
+  "enable_egl": false,
+  "max_runtime_s": 28800,
+  "poll_s": 30,
+  "assign_timeout_s": 90,
+  "vram_reserve_gb": 2.0,
+  "live_vram_headroom_gb": 1.5,
+  "ram_reserve_gb": 2.0,
+  "launch_stagger_s": 45,
+  "strict_vram": false,
+  "download_checkpoints": true,
+  "mirror_root": "/mnt/s/Works/Sai_Labs",
+  "jobs": [
+    {
+      "name": "loco_v3_r3b",
+      "output_dir": "/home/sai/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v3/locomotion/loco_v3_r3b",
+      "min_gpu_mem_gb": 5.5,
+      "t4_min_gpu_mem_gb": 4.0,
+      "min_ram_gb": 3.5,
+      "local_inputs": {
+        "init_weights.pt": "/home/sai/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v3/locomotion/loco_v3_r3/live_backup/teacher/resume.pt"
+      },
+      "commands": [
+        "EVAL_W=\"${V3_PACK_EVAL_WORKERS:-6}\"",
+        "if [ \"${V3_ACTIVE_TIER:-}\" = \"T4\" ]; then NUM_ENVS=2048; else NUM_ENVS=4096; fi",
+        "echo \"[COLAB-SIZING] job=loco_v3_r3b tier=${V3_ACTIVE_TIER:-unknown} num_envs=$NUM_ENVS teacher=650 student=450 eval_workers=$EVAL_W\"",
+        "echo \"[PIPELINE] Stage 1/2: Locomotion R3b Oracle Teacher (foothold_conv2d, 0-void graded 4-lane parallel, 650u warm-start from R3)\"",
+        "\"$V3_PYTHON\" -u -m experiments.goose_v03_ppo.v3.locomotion.train --output \"$V3_OUT/teacher\" --stage train --pipeline-stage oracle_teacher --init-weights \"$V3_IN/init_weights.pt\" --num-envs \"$NUM_ENVS\" --updates 650 --critic-warmup 20 --init-std 0.12 --min-std 0.040 --max-std 0.22 --lr 2.2e-4 --blind-dropout 0.0 --arch foothold_conv2d --actor-scan-weight-decay 0.0 --use-symmetry --num-mini-batches 4 --max-micro-batch 4096 --episode-s 12.0 --seed 17",
+        "if [ -f \"$V3_OUT/teacher/actor.onnx\" ]; then \"$V3_PYTHON\" -u -m experiments.goose_v03_ppo.v3.common.ppo_v3 --measure-extero \"$V3_OUT/teacher/actor.onnx\" --mode locomotion --vx 0.45 --out \"$V3_OUT/teacher/extero_sensitivity_final.json\"; fi",
+        "if [ -f \"$V3_OUT/teacher/best_actor.onnx\" ]; then \"$V3_PYTHON\" -u -m experiments.goose_v03_ppo.v3.common.ppo_v3 --measure-extero \"$V3_OUT/teacher/best_actor.onnx\" --mode locomotion --vx 0.45 --out \"$V3_OUT/teacher/extero_sensitivity_best.json\"; fi",
+        "TEACHER_CKPT=\"$V3_OUT/teacher/best_resume.pt\"; if [ ! -f \"$TEACHER_CKPT\" ]; then TEACHER_CKPT=\"$V3_OUT/teacher/resume.pt\"; fi",
+        "echo \"[PIPELINE] Stage 2/2: Locomotion R3b Student DAgger+PPO (450u, auto-init from teacher, dagger 1.0->0.0 over 200u) from $TEACHER_CKPT\"",
+        "\"$V3_PYTHON\" -u -m experiments.goose_v03_ppo.v3.locomotion.train --output \"$V3_OUT\" --stage train --pipeline-stage student_dagger --teacher-ckpt \"$TEACHER_CKPT\" --num-envs \"$NUM_ENVS\" --updates 450 --dagger-coef-start 1.0 --dagger-coef-end 0.0 --dagger-decay-updates 200 --critic-warmup 20 --init-std 0.055 --lr 1.2e-4 --blind-dropout 0.15 --arch foothold_conv2d --actor-scan-weight-decay 0.0 --use-symmetry --num-mini-batches 4 --max-micro-batch 4096 --episode-s 12.0 --seed 17",
+        "if [ -f \"$V3_OUT/actor.onnx\" ]; then \"$V3_PYTHON\" -u -m experiments.goose_v03_ppo.v3.common.ppo_v3 --measure-extero \"$V3_OUT/actor.onnx\" --mode locomotion --vx 0.45 --out \"$V3_OUT/extero_sensitivity_final.json\"; fi",
+        "if [ -f \"$V3_OUT/best_actor.onnx\" ]; then \"$V3_PYTHON\" -u -m experiments.goose_v03_ppo.v3.common.ppo_v3 --measure-extero \"$V3_OUT/best_actor.onnx\" --mode locomotion --vx 0.45 --out \"$V3_OUT/extero_sensitivity_best.json\"; fi",
+        "if [ \"$EVAL_W\" -ge 4 ]; then \"$V3_PYTHON\" -u -m experiments.goose_v03_ppo.v3.locomotion.eval --onnx \"$V3_OUT/actor.onnx\" --out \"$V3_OUT/eval_final.json\" --seed 9001 --workers \"$EVAL_W\"; if [ -f \"$V3_OUT/best_actor.onnx\" ] && ! cmp -s \"$V3_OUT/best_actor.onnx\" \"$V3_OUT/actor.onnx\"; then \"$V3_PYTHON\" -u -m experiments.goose_v03_ppo.v3.locomotion.eval --onnx \"$V3_OUT/best_actor.onnx\" --out \"$V3_OUT/eval_best.json\" --seed 9001 --workers \"$EVAL_W\"; fi; \"$V3_PYTHON\" -c 'import json, os, shutil; from pathlib import Path; out = Path(os.environ['\"'\"'V3_OUT'\"'\"']); def score(p): return (-1.0, -1.0, -999.0) if not p.is_file() else (lambda d: (float(d.get('\"'\"'strict_pass_rate'\"'\"', 0.0)), float(d.get('\"'\"'functional_pass_rate'\"'\"', 0.0)), -float(d.get('\"'\"'mean_vel_rmse_mps'\"'\"', 9.9))))(json.loads(p.read_text())['\"'\"'overall'\"'\"']); sf = score(out / '\"'\"'eval_final.json'\"'\"'); sb = score(out / '\"'\"'eval_best.json'\"'\"'); ub = (out / '\"'\"'best_actor.onnx'\"'\"').is_file() and sb > sf; wo = out / ('\"'\"'best_actor.onnx'\"'\"' if ub else '\"'\"'actor.onnx'\"'\"'); wp = out / ('\"'\"'best_policy_v3.json'\"'\"' if ub else '\"'\"'policy_v3.json'\"'\"'); we = out / ('\"'\"'eval_best.json'\"'\"' if ub else '\"'\"'eval_final.json'\"'\"'); [shutil.copyfile(s, d) for s, d in [(wo, out / '\"'\"'locomotion_v3.onnx'\"'\"'), (wp, out / '\"'\"'policy_v3.json'\"'\"'), (we, out / '\"'\"'eval_locomotion_v3.json'\"'\"')] if s.is_file() and s.resolve() != d.resolve()]; print(json.dumps({'\"'\"'winner'\"'\"': wo.name, '\"'\"'score_best'\"'\"': sb, '\"'\"'score_final'\"'\"': sf}))'; else \"$V3_PYTHON\" -c 'import os, shutil; from pathlib import Path; out = Path(os.environ['\"'\"'V3_OUT'\"'\"']); ub = (out / '\"'\"'best_actor.onnx'\"'\"').is_file(); so = out / ('\"'\"'best_actor.onnx'\"'\"' if ub else '\"'\"'actor.onnx'\"'\"'); sp = out / ('\"'\"'best_policy_v3.json'\"'\"' if ub else '\"'\"'policy_v3.json'\"'\"'); [shutil.copyfile(s, d) for s, d in [(so, out / '\"'\"'locomotion_v3.onnx'\"'\"'), (sp, out / '\"'\"'policy_v3.json'\"'\"')] if s.is_file() and s.resolve() != d.resolve()]; print(f'\"'\"'[PROVISIONAL-CANDIDATE] copied {so.name} -> locomotion_v3.onnx'\"'\"')'; fi",
+        "if [ -f \"$V3_OUT/locomotion_v3.onnx\" ]; then \"$V3_PYTHON\" -u -m experiments.goose_v03_ppo.v3.common.ppo_v3 --measure-extero \"$V3_OUT/locomotion_v3.onnx\" --mode locomotion --vx 0.45 --out \"$V3_OUT/extero_sensitivity.json\"; fi"
+      ],
+      "mirror_output_dir": "/mnt/s/Works/Sai_Labs/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v3/locomotion/loco_v3_r3b"
+    },
+    {
+      "name": "run_v3_r3b",
+      "output_dir": "/home/sai/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v3/run/run_v3_r3b",
+      "min_gpu_mem_gb": 5.5,
+      "t4_min_gpu_mem_gb": 4.0,
+      "min_ram_gb": 3.5,
+      "local_inputs": {
+        "init_weights.pt": "/home/sai/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v3/run/run_v3_r3/live_backup/teacher/resume.pt"
+      },
+      "commands": [
+        "EVAL_W=\"${V3_PACK_EVAL_WORKERS:-6}\"",
+        "if [ \"${V3_ACTIVE_TIER:-}\" = \"T4\" ]; then NUM_ENVS=2048; else NUM_ENVS=4096; fi",
+        "echo \"[COLAB-SIZING] job=run_v3_r3b tier=${V3_ACTIVE_TIER:-unknown} num_envs=$NUM_ENVS teacher=650 student=450 eval_workers=$EVAL_W\"",
+        "echo \"[PIPELINE] Stage 1/2: Run R3b Oracle Teacher (foothold_conv2d, 0-void graded 4-lane parallel, 650u warm-start from R3)\"",
+        "\"$V3_PYTHON\" -u -m experiments.goose_v03_ppo.v3.run.train --output \"$V3_OUT/teacher\" --stage train --pipeline-stage oracle_teacher --init-weights \"$V3_IN/init_weights.pt\" --num-envs \"$NUM_ENVS\" --updates 650 --critic-warmup 20 --init-std 0.12 --min-std 0.040 --max-std 0.22 --lr 2.2e-4 --blind-dropout 0.0 --arch foothold_conv2d --actor-scan-weight-decay 0.0 --use-symmetry --num-mini-batches 4 --max-micro-batch 4096 --episode-s 12.0 --seed 17",
+        "if [ -f \"$V3_OUT/teacher/actor.onnx\" ]; then \"$V3_PYTHON\" -u -m experiments.goose_v03_ppo.v3.common.ppo_v3 --measure-extero \"$V3_OUT/teacher/actor.onnx\" --mode run --vx 0.90 --out \"$V3_OUT/teacher/extero_sensitivity_final.json\"; fi",
+        "if [ -f \"$V3_OUT/teacher/best_actor.onnx\" ]; then \"$V3_PYTHON\" -u -m experiments.goose_v03_ppo.v3.common.ppo_v3 --measure-extero \"$V3_OUT/teacher/best_actor.onnx\" --mode run --vx 0.90 --out \"$V3_OUT/teacher/extero_sensitivity_best.json\"; fi",
+        "TEACHER_CKPT=\"$V3_OUT/teacher/best_resume.pt\"; if [ ! -f \"$TEACHER_CKPT\" ]; then TEACHER_CKPT=\"$V3_OUT/teacher/resume.pt\"; fi",
+        "echo \"[PIPELINE] Stage 2/2: Run R3b Student DAgger+PPO (450u, auto-init from teacher, dagger 1.0->0.0 over 200u) from $TEACHER_CKPT\"",
+        "\"$V3_PYTHON\" -u -m experiments.goose_v03_ppo.v3.run.train --output \"$V3_OUT\" --stage train --pipeline-stage student_dagger --teacher-ckpt \"$TEACHER_CKPT\" --num-envs \"$NUM_ENVS\" --updates 450 --dagger-coef-start 1.0 --dagger-coef-end 0.0 --dagger-decay-updates 200 --critic-warmup 20 --init-std 0.055 --lr 1.2e-4 --blind-dropout 0.15 --arch foothold_conv2d --actor-scan-weight-decay 0.0 --use-symmetry --num-mini-batches 4 --max-micro-batch 4096 --episode-s 12.0 --seed 17",
+        "if [ -f \"$V3_OUT/actor.onnx\" ]; then \"$V3_PYTHON\" -u -m experiments.goose_v03_ppo.v3.common.ppo_v3 --measure-extero \"$V3_OUT/actor.onnx\" --mode run --vx 0.90 --out \"$V3_OUT/extero_sensitivity_final.json\"; fi",
+        "if [ -f \"$V3_OUT/best_actor.onnx\" ]; then \"$V3_PYTHON\" -u -m experiments.goose_v03_ppo.v3.common.ppo_v3 --measure-extero \"$V3_OUT/best_actor.onnx\" --mode run --vx 0.90 --out \"$V3_OUT/extero_sensitivity_best.json\"; fi",
+        "if [ \"$EVAL_W\" -ge 4 ]; then \"$V3_PYTHON\" -u -m experiments.goose_v03_ppo.v3.run.eval --onnx \"$V3_OUT/actor.onnx\" --out \"$V3_OUT/eval_final.json\" --seed 9001 --workers \"$EVAL_W\"; if [ -f \"$V3_OUT/best_actor.onnx\" ] && ! cmp -s \"$V3_OUT/best_actor.onnx\" \"$V3_OUT/actor.onnx\"; then \"$V3_PYTHON\" -u -m experiments.goose_v03_ppo.v3.run.eval --onnx \"$V3_OUT/best_actor.onnx\" --out \"$V3_OUT/eval_best.json\" --seed 9001 --workers \"$EVAL_W\"; fi; \"$V3_PYTHON\" -c 'import json, os, shutil; from pathlib import Path; out = Path(os.environ['\"'\"'V3_OUT'\"'\"']); def score(p): return (-1.0, -1.0, -999.0) if not p.is_file() else (lambda d: (float(d.get('\"'\"'strict_pass_rate'\"'\"', 0.0)), float(d.get('\"'\"'functional_pass_rate'\"'\"', 0.0)), float(d.get('\"'\"'mean_actual_speed_mps'\"'\"', 0.0))))(json.loads(p.read_text())['\"'\"'overall'\"'\"']); sf = score(out / '\"'\"'eval_final.json'\"'\"'); sb = score(out / '\"'\"'eval_best.json'\"'\"'); ub = (out / '\"'\"'best_actor.onnx'\"'\"').is_file() and sb > sf; wo = out / ('\"'\"'best_actor.onnx'\"'\"' if ub else '\"'\"'actor.onnx'\"'\"'); wp = out / ('\"'\"'best_policy_v3.json'\"'\"' if ub else '\"'\"'policy_v3.json'\"'\"'); we = out / ('\"'\"'eval_best.json'\"'\"' if ub else '\"'\"'eval_final.json'\"'\"'); [shutil.copyfile(s, d) for s, d in [(wo, out / '\"'\"'run_v3.onnx'\"'\"'), (wp, out / '\"'\"'policy_v3.json'\"'\"'), (we, out / '\"'\"'eval_run_v3.json'\"'\"')] if s.is_file() and s.resolve() != d.resolve()]; print(json.dumps({'\"'\"'winner'\"'\"': wo.name, '\"'\"'score_best'\"'\"': sb, '\"'\"'score_final'\"'\"': sf}))'; else \"$V3_PYTHON\" -c 'import os, shutil; from pathlib import Path; out = Path(os.environ['\"'\"'V3_OUT'\"'\"']); ub = (out / '\"'\"'best_actor.onnx'\"'\"').is_file(); so = out / ('\"'\"'best_actor.onnx'\"'\"' if ub else '\"'\"'actor.onnx'\"'\"'); sp = out / ('\"'\"'best_policy_v3.json'\"'\"' if ub else '\"'\"'policy_v3.json'\"'\"'); [shutil.copyfile(s, d) for s, d in [(so, out / '\"'\"'run_v3.onnx'\"'\"'), (sp, out / '\"'\"'policy_v3.json'\"'\"')] if s.is_file() and s.resolve() != d.resolve()]; print(f'\"'\"'[PROVISIONAL-CANDIDATE] copied {so.name} -> run_v3.onnx'\"'\"')'; fi",
+        "if [ -f \"$V3_OUT/run_v3.onnx\" ]; then \"$V3_PYTHON\" -u -m experiments.goose_v03_ppo.v3.common.ppo_v3 --measure-extero \"$V3_OUT/run_v3.onnx\" --mode run --vx 0.90 --out \"$V3_OUT/extero_sensitivity.json\"; fi"
+      ],
+      "mirror_output_dir": "/mnt/s/Works/Sai_Labs/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v3/run/run_v3_r3b"
+    }
+  ]
+}

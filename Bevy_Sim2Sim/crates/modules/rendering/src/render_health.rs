@@ -54,7 +54,7 @@ pub fn validate_render_asset_root(asset_root: &Path) -> Result<PathBuf, String> 
     let root = asset_root
         .canonicalize()
         .map_err(|e| format!("Asset root {}: {e}", asset_root.display()))?;
-    for shader in ["station_enamel.wgsl", "station_ink.wgsl"] {
+    for shader in ["station_enamel.wesl", "station_ink.wesl"] {
         let path = root.join("game/shaders").join(shader);
         std::fs::read_to_string(&path)
             .map_err(|e| format!("Required shader {}: {e}", path.display()))?;
@@ -69,8 +69,8 @@ pub fn install_station_render_health(app: &mut App) -> Result<StationRenderHealt
     let server = app.world().resource::<AssetServer>();
     let handles = RequiredRenderAssets {
         fragments: vec![
-            server.load("game/shaders/station_enamel.wgsl"),
-            server.load("game/shaders/station_ink.wgsl"),
+            server.load("game/shaders/station_enamel.wesl"),
+            server.load("game/shaders/station_ink.wesl"),
         ],
         font: server.load("third_party/fonts/noto_sans_cjk_regular.otf"),
     };
@@ -101,7 +101,7 @@ fn install_render_health(
         handles.fragments.push(
             app.world()
                 .resource::<AssetServer>()
-                .load("game/shaders/g1_uri_enamel.wgsl"),
+                .load("game/shaders/g1_uri_enamel.wesl"),
         );
     }
     let status = StationRenderHealth::default();

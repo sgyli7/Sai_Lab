@@ -75,7 +75,7 @@ impl StationEnamel {
 }
 impl MaterialExtension for StationEnamel {
     fn fragment_shader() -> ShaderRef {
-        "game/shaders/station_enamel.wgsl".into()
+        "game/shaders/station_enamel.wesl".into()
     }
 }
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
@@ -110,10 +110,10 @@ impl InkMaterial {
 }
 impl Material for InkMaterial {
     fn vertex_shader() -> ShaderRef {
-        "game/shaders/station_ink.wgsl".into()
+        "game/shaders/station_ink.wesl".into()
     }
     fn fragment_shader() -> ShaderRef {
-        "game/shaders/station_ink.wgsl".into()
+        "game/shaders/station_ink.wesl".into()
     }
     fn specialize(
         _: &MaterialPipeline,

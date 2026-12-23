@@ -1,0 +1,75 @@
+{
+  "worker": "v3_r3g_dense_lock",
+  "tiers": [
+    "L4",
+    "T4"
+  ],
+  "max_concurrent": 2,
+  "enable_egl": false,
+  "max_runtime_s": 14400,
+  "poll_s": 30,
+  "assign_timeout_s": 90,
+  "vram_reserve_gb": 2.0,
+  "live_vram_headroom_gb": 1.5,
+  "ram_reserve_gb": 2.0,
+  "launch_stagger_s": 25,
+  "strict_vram": false,
+  "download_checkpoints": true,
+  "mirror_root": "/mnt/s/Works/Sai_Labs",
+  "jobs": [
+    {
+      "name": "loco_v3_r3g_s17_dense",
+      "output_dir": "/home/sai/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v3/locomotion/loco_v3_r3g_s17_dense",
+      "min_gpu_mem_gb": 5.5,
+      "t4_min_gpu_mem_gb": 4.5,
+      "min_ram_gb": 4.0,
+      "local_inputs": {
+        "init_resume.pt": "/home/sai/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v3/locomotion/loco_v3_r3e_consolidate/best_resume.pt",
+        "t0_flat_stand.pt": "/home/sai/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v3/locomotion/walk_v3_s15/best_resume.pt",
+        "t1_slope.pt": "/home/sai/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v3/locomotion/loco_v3_r3e_consolidate/best_resume.pt",
+        "t2_stair.pt": "/home/sai/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v3/locomotion/loco_v3_r3c/r3c_live_u350_snapshot/best_resume.pt",
+        "t3_gap.pt": "/home/sai/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v3/locomotion/loco_v3_r3d_final/best_resume.pt",
+        "probe_r3d.py": "/home/sai/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v3/infra/probe_r3d.py"
+      },
+      "commands": [
+        "EVAL_W=\"${V3_PACK_EVAL_WORKERS:-4}\"",
+        "echo \"[COLAB-SIZING] job=loco_v3_r3g_s17_dense tier=${V3_ACTIVE_TIER:-unknown} num_envs=2048 updates=220 eval_workers=$EVAL_W\"",
+        "echo \"[PIPELINE] Locomotion R3g Job A (seed=17 dense 10u): w=1.3,1.3,0.0,1.5 const=0.95 lr=5e-5 max_std=0.085\"",
+        "\"$V3_PYTHON\" -u -m experiments.goose_v03_ppo.v3.locomotion.train --output \"$V3_OUT\" --stage train --pipeline-stage legacy --arch foothold_conv2d --parallel-lanes --jolt-polish --stair-focus --init-weights \"$V3_IN/init_resume.pt\" --multi-teacher-ckpts \"$V3_IN/t0_flat_stand.pt,$V3_IN/t1_slope.pt,$V3_IN/t2_stair.pt,$V3_IN/t3_gap.pt\" --dagger-lane-weights 1.3,1.3,0.0,1.5 --dagger-coef-start 0.95 --dagger-coef-end 0.95 --dagger-decay-updates 220 --lane-probs 0.18,0.18,0.42,0.22 --init-lane-levels 0.50,0.85,0.95,0.85 --num-envs 2048 --updates 220 --critic-warmup 10 --init-std 0.055 --min-std 0.030 --max-std 0.085 --lr 5.0e-5 --schedule fixed --blind-dropout 0.05 --height-noise-std 0.012 --patch-mask-prob 0.20 --actor-scan-weight-decay 0.0 --use-symmetry --num-mini-batches 4 --max-micro-batch 4096 --episode-s 12.0 --export-interval 10 --include-micro-lips --seed 17",
+        "if [ -f \"$V3_OUT/actor.onnx\" ]; then \"$V3_PYTHON\" -u -m experiments.goose_v03_ppo.v3.common.ppo_v3 --measure-extero \"$V3_OUT/actor.onnx\" --mode locomotion --vx 0.45 --out \"$V3_OUT/extero_sensitivity_final.json\"; fi",
+        "if [ -f \"$V3_OUT/best_actor.onnx\" ]; then \"$V3_PYTHON\" -u -m experiments.goose_v03_ppo.v3.common.ppo_v3 --measure-extero \"$V3_OUT/best_actor.onnx\" --mode locomotion --vx 0.45 --out \"$V3_OUT/extero_sensitivity_best.json\"; fi",
+        "\"$V3_PYTHON\" -u -c 'import os, shutil; from pathlib import Path; out = Path(os.environ['\"'\"'V3_OUT'\"'\"']); ub = (out / '\"'\"'best_actor.onnx'\"'\"').is_file(); so = out / ('\"'\"'best_actor.onnx'\"'\"' if ub else '\"'\"'actor.onnx'\"'\"'); sp = out / ('\"'\"'best_policy_v3.json'\"'\"' if ub else '\"'\"'policy_v3.json'\"'\"'); [shutil.copyfile(s, d) for s, d in [(so, out / '\"'\"'locomotion_v3.onnx'\"'\"'), (sp, out / '\"'\"'policy_v3.json'\"'\"')] if s.is_file() and s.resolve() != d.resolve()]; print(f'\"'\"'[PROVISIONAL-CANDIDATE] copied {so.name} -> locomotion_v3.onnx'\"'\"')'",
+        "if [ -f \"$V3_OUT/locomotion_v3.onnx\" ]; then \"$V3_PYTHON\" -u -m experiments.goose_v03_ppo.v3.common.ppo_v3 --measure-extero \"$V3_OUT/locomotion_v3.onnx\" --mode locomotion --vx 0.45 --out \"$V3_OUT/extero_sensitivity.json\"; fi"
+      ],
+      "eval_cmd": "\"$V3_PYTHON\" -u \"$V3_IN/probe_r3d.py\"",
+      "mirror_output_dir": "/mnt/s/Works/Sai_Labs/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v3/locomotion/loco_v3_r3g_s17_dense"
+    },
+    {
+      "name": "loco_v3_r3g_s73_exact",
+      "output_dir": "/home/sai/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v3/locomotion/loco_v3_r3g_s73_exact",
+      "min_gpu_mem_gb": 5.5,
+      "t4_min_gpu_mem_gb": 4.5,
+      "min_ram_gb": 4.0,
+      "local_inputs": {
+        "init_resume.pt": "/home/sai/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v3/locomotion/loco_v3_r3e_consolidate/best_resume.pt",
+        "t0_flat_stand.pt": "/home/sai/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v3/locomotion/walk_v3_s15/best_resume.pt",
+        "t1_slope.pt": "/home/sai/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v3/locomotion/loco_v3_r3e_consolidate/best_resume.pt",
+        "t2_stair.pt": "/home/sai/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v3/locomotion/loco_v3_r3c/r3c_live_u350_snapshot/best_resume.pt",
+        "t3_gap.pt": "/home/sai/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v3/locomotion/loco_v3_r3d_final/best_resume.pt",
+        "probe_r3d.py": "/home/sai/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v3/infra/probe_r3d.py"
+      },
+      "commands": [
+        "EVAL_W=\"${V3_PACK_EVAL_WORKERS:-4}\"",
+        "echo \"[COLAB-SIZING] job=loco_v3_r3g_s73_exact tier=${V3_ACTIVE_TIER:-unknown} num_envs=2048 updates=220 eval_workers=$EVAL_W\"",
+        "echo \"[PIPELINE] Locomotion R3g Job B (seed=73 dense 10u): w=1.2,1.1,0.0,1.4 const=0.90 lr=6e-5 max_std=0.100\"",
+        "\"$V3_PYTHON\" -u -m experiments.goose_v03_ppo.v3.locomotion.train --output \"$V3_OUT\" --stage train --pipeline-stage legacy --arch foothold_conv2d --parallel-lanes --jolt-polish --stair-focus --init-weights \"$V3_IN/init_resume.pt\" --multi-teacher-ckpts \"$V3_IN/t0_flat_stand.pt,$V3_IN/t1_slope.pt,$V3_IN/t2_stair.pt,$V3_IN/t3_gap.pt\" --dagger-lane-weights 1.2,1.1,0.0,1.4 --dagger-coef-start 0.90 --dagger-coef-end 0.90 --dagger-decay-updates 220 --lane-probs 0.18,0.14,0.48,0.20 --init-lane-levels 0.50,0.85,0.95,0.85 --num-envs 2048 --updates 220 --critic-warmup 10 --init-std 0.060 --min-std 0.030 --max-std 0.100 --lr 6.0e-5 --schedule fixed --blind-dropout 0.05 --height-noise-std 0.012 --patch-mask-prob 0.20 --actor-scan-weight-decay 0.0 --use-symmetry --num-mini-batches 4 --max-micro-batch 4096 --episode-s 12.0 --export-interval 10 --include-micro-lips --seed 73",
+        "if [ -f \"$V3_OUT/actor.onnx\" ]; then \"$V3_PYTHON\" -u -m experiments.goose_v03_ppo.v3.common.ppo_v3 --measure-extero \"$V3_OUT/actor.onnx\" --mode locomotion --vx 0.45 --out \"$V3_OUT/extero_sensitivity_final.json\"; fi",
+        "if [ -f \"$V3_OUT/best_actor.onnx\" ]; then \"$V3_PYTHON\" -u -m experiments.goose_v03_ppo.v3.common.ppo_v3 --measure-extero \"$V3_OUT/best_actor.onnx\" --mode locomotion --vx 0.45 --out \"$V3_OUT/extero_sensitivity_best.json\"; fi",
+        "\"$V3_PYTHON\" -u -c 'import os, shutil; from pathlib import Path; out = Path(os.environ['\"'\"'V3_OUT'\"'\"']); ub = (out / '\"'\"'best_actor.onnx'\"'\"').is_file(); so = out / ('\"'\"'best_actor.onnx'\"'\"' if ub else '\"'\"'actor.onnx'\"'\"'); sp = out / ('\"'\"'best_policy_v3.json'\"'\"' if ub else '\"'\"'policy_v3.json'\"'\"'); [shutil.copyfile(s, d) for s, d in [(so, out / '\"'\"'locomotion_v3.onnx'\"'\"'), (sp, out / '\"'\"'policy_v3.json'\"'\"')] if s.is_file() and s.resolve() != d.resolve()]; print(f'\"'\"'[PROVISIONAL-CANDIDATE] copied {so.name} -> locomotion_v3.onnx'\"'\"')'",
+        "if [ -f \"$V3_OUT/locomotion_v3.onnx\" ]; then \"$V3_PYTHON\" -u -m experiments.goose_v03_ppo.v3.common.ppo_v3 --measure-extero \"$V3_OUT/locomotion_v3.onnx\" --mode locomotion --vx 0.45 --out \"$V3_OUT/extero_sensitivity.json\"; fi"
+      ],
+      "eval_cmd": "\"$V3_PYTHON\" -u \"$V3_IN/probe_r3d.py\"",
+      "mirror_output_dir": "/mnt/s/Works/Sai_Labs/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v3/locomotion/loco_v3_r3g_s73_exact"
+    }
+  ]
+}

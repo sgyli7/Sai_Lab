@@ -68,7 +68,8 @@ V3_PARITY_TILES: tuple[str, ...] = (
     "rough_cobbles",
 )
 V3_PLAYGROUND_TILES: tuple[str, ...] = ("open_rough_flat",)
-V3_TRAINING_VARIANT_TILES: tuple[str, ...] = ("micro_lips",)
+V3_GRADED_TRAINING_TILES: tuple[str, ...] = ("slopes_graded", "stairs_graded", "gaps_graded")
+V3_TRAINING_VARIANT_TILES: tuple[str, ...] = ("micro_lips",) + V3_GRADED_TRAINING_TILES + ("slope_15deg_wide",)
 V3_ALL_TILES: tuple[str, ...] = (
     V3_TERRAIN_CATEGORIES
     + tuple(t for t in V3_PARITY_TILES if t not in V3_TERRAIN_CATEGORIES)
@@ -91,6 +92,14 @@ ARENA_TILE_SPACING_M = 10.0
 ARENA_TILE_HALF_EXTENT_M = 3.2
 OPEN_ROUGH_FLAT_ARENA_CENTER_XY: tuple[float, float] = (15.0, 44.0)
 MICRO_LIPS_ARENA_CENTER_XY: tuple[float, float] = (-14.0, 0.0)
+SLOPES_GRADED_ARENA_CENTER_XY: tuple[float, float] = (-14.0, 10.0)
+STAIRS_GRADED_ARENA_CENTER_XY: tuple[float, float] = (-14.0, 20.0)
+GAPS_GRADED_ARENA_CENTER_XY: tuple[float, float] = (-14.0, 30.0)
+SLOPE_15DEG_WIDE_ARENA_CENTER_XY: tuple[float, float] = (-14.0, 40.0)
+GRADED_LANE_YS: tuple[float, float, float, float] = (-1.65, -0.55, 0.55, 1.65)
+SLOPES_GRADED_DEGS: tuple[float, float, float, float] = (6.0, 10.0, 14.0, 17.0)
+STAIRS_GRADED_RISERS_M: tuple[float, float, float, float] = (0.040, 0.065, 0.090, 0.115)
+GAPS_GRADED_WIDTHS_M: tuple[float, float, float, float] = (0.10, 0.14, 0.18, 0.22)
 FLOOR_Z_BASE = -0.001
 VOID_FLOOR_Z = -2.5
 DEFAULT_FRICTION = (0.65, 0.01, 0.002)
@@ -404,6 +413,24 @@ def _populate_tile(
         # Single rotated ramp directly under (cx, cy) so 1-step & 50-step parity tests sole contact on 15 deg
         pitch = math.radians(-15.0)  # +X ascends at 15 deg
         add_floor_box("ramp15", 0.0, 0.0, FLOOR_Z_BASE, 2.2, 2.0, 0.15, pitch=pitch, center_z_override=-0.15 / math.cos(pitch) + FLOOR_Z_BASE)
+        spawn_pos = (cx, cy, FLOOR_Z_BASE + V3_STAND_ROOT_ABOVE_FLOOR_M + 0.0055)
+        spawn_quat = (1.0, 0.0, 0.0, 0.0)
+
+    elif tile_id == "slope_15deg_wide":
+        category = "slopes_multi"
+        pitch = math.radians(-15.0)  # +X ascends at 15 deg; continuous 9 m x 9 m plane matching Jolt Suite A
+        add_floor_box(
+            "ramp15_wide",
+            0.0,
+            0.0,
+            FLOOR_Z_BASE,
+            4.5,
+            4.5,
+            0.25,
+            pitch=pitch,
+            friction=(0.78, 0.01, 0.002),
+            center_z_override=-0.25 / math.cos(pitch) + FLOOR_Z_BASE,
+        )
         spawn_pos = (cx, cy, FLOOR_Z_BASE + V3_STAND_ROOT_ABOVE_FLOOR_M + 0.0055)
         spawn_quat = (1.0, 0.0, 0.0, 0.0)
 
@@ -758,6 +785,132 @@ def _populate_tile(
                 rgba=(0.46, 0.47, 0.45, 1.0),
             )
 
+    elif tile_id == "slopes_graded":
+        category = "slopes_multi"
+        # 4 parallel flush zero-void smooth ramp lanes (spawn centers y = -1.65, -0.55, +0.55, +1.65) at 6, 10, 14, 17 deg:
+        # flush Y coverage y in [-2.85,-1.10], [-1.10,0.00], [0.00,+1.10], [+1.10,+2.85] (zero cross-lane cracks & 0/187 void borders),
+        # extended flat entry apron [-1.00, 0.00], flush ascending ramp [0.00, 1.40], flat crest [1.40, 2.00],
+        # flush descending ramp [2.00, 3.40], extended exit pad [3.40, 4.60].
+        spawn_pos = (cx - 0.18, cy + GRADED_LANE_YS[0], FLOOR_Z_BASE + V3_STAND_ROOT_ABOVE_FLOOR_M)
+        graded_y_boxes = ((-1.975, 0.875), (-0.55, 0.55), (0.55, 0.55), (1.975, 0.875))
+        ramp_len = 1.40
+        ramp_hz = 0.12
+        for li, ((by, hy), deg) in enumerate(zip(graded_y_boxes, SLOPES_GRADED_DEGS, strict=True)):
+            th = math.radians(deg)
+            h_top = ramp_len * math.tan(th)
+            ramp_hx = 0.5 * ramp_len / math.cos(th)
+            # Entry apron [-1.00, 0.00]
+            add_floor_box(f"l{li}_apron", -0.50, by, FLOOR_Z_BASE, 0.50, hy, hz=0.25)
+            # Exact flush ascending ramp [0.00, 1.40]: top face passes through (0.00, FLOOR_Z_BASE) and (1.40, FLOOR_Z_BASE + h_top)
+            up_cx = 0.5 * ramp_len + ramp_hz * math.sin(th)
+            up_cz = FLOOR_Z_BASE + 0.5 * h_top - ramp_hz * math.cos(th)
+            add_floor_box(
+                f"l{li}_up",
+                up_cx,
+                by,
+                FLOOR_Z_BASE + 0.5 * h_top,
+                ramp_hx,
+                hy,
+                ramp_hz,
+                pitch=-th,
+                center_z_override=up_cz,
+                rgba=(0.44 + 0.03 * li, 0.50, 0.54, 1.0),
+            )
+            # Flat crest [1.40, 2.00] (solid slab reaching below FLOOR_Z_BASE)
+            crest_hz = max(0.25, 0.5 * (h_top + 0.30))
+            add_floor_box(f"l{li}_crest", 1.70, by, FLOOR_Z_BASE + h_top, 0.30, hy, hz=crest_hz)
+            # Exact flush descending ramp [2.00, 3.40]: top face passes through (2.00, FLOOR_Z_BASE + h_top) and (3.40, FLOOR_Z_BASE)
+            dn_cx = 2.00 + 0.5 * ramp_len - ramp_hz * math.sin(th)
+            dn_cz = FLOOR_Z_BASE + 0.5 * h_top - ramp_hz * math.cos(th)
+            add_floor_box(
+                f"l{li}_down",
+                dn_cx,
+                by,
+                FLOOR_Z_BASE + 0.5 * h_top,
+                ramp_hx,
+                hy,
+                ramp_hz,
+                pitch=th,
+                center_z_override=dn_cz,
+                rgba=(0.42 + 0.03 * li, 0.48, 0.54, 1.0),
+            )
+            # Extended flat exit pad [3.40, 4.60]
+            add_floor_box(f"l{li}_exit", 4.00, by, FLOOR_Z_BASE, 0.60, hy, hz=0.25)
+
+    elif tile_id == "stairs_graded":
+        category = "stairs_varied"
+        # 4 parallel flush zero-void symmetric 5-step ascent + 1.20 m top landing + 5-step descent + 1.20 m exit pad
+        # (risers 4.0, 6.5, 9.0, 11.5 cm; 34 cm treads; extended [-1.50, 0.00] entry apron; 0/187 void cells everywhere).
+        spawn_pos = (cx - 0.18, cy + GRADED_LANE_YS[0], FLOOR_Z_BASE + V3_STAND_ROOT_ABOVE_FLOOR_M)
+        graded_y_boxes = ((-1.975, 0.875), (-0.55, 0.55), (0.55, 0.55), (1.975, 0.875))
+        tread = 0.34
+        for li, ((by, hy), riser) in enumerate(zip(graded_y_boxes, STAIRS_GRADED_RISERS_M, strict=True)):
+            add_floor_box(f"l{li}_apron", -0.75, by, FLOOR_Z_BASE, 0.75, hy, hz=0.25)
+            for k in range(5):
+                step_top = FLOOR_Z_BASE + (k + 1) * riser
+                step_hz = max(0.20, 0.5 * ((k + 1) * riser + 0.20))
+                add_floor_box(
+                    f"l{li}_s{k}",
+                    tread * (k + 0.5),
+                    by,
+                    step_top,
+                    0.5 * tread,
+                    hy,
+                    hz=step_hz,
+                    rgba=(0.45 + 0.03 * li, 0.47 + 0.02 * (k % 2), 0.52, 1.0),
+                )
+            top_z = FLOOR_Z_BASE + 5.0 * riser
+            land_hz = max(0.25, 0.5 * (5.0 * riser + 0.25))
+            add_floor_box(f"l{li}_top", 5.0 * tread + 0.60, by, top_z, 0.60, hy, hz=land_hz)
+            # Symmetric 5-step descent back to FLOOR_Z_BASE ([2.90, 4.60]) + 1.20 m exit pad ([4.60, 5.80])
+            d_start = 5.0 * tread + 1.20
+            for k in range(5):
+                d_level = 4 - k
+                d_top = FLOOR_Z_BASE + d_level * riser
+                d_hz = max(0.20, 0.5 * (d_level * riser + 0.20))
+                add_floor_box(
+                    f"l{li}_d{k}",
+                    d_start + tread * (k + 0.5),
+                    by,
+                    d_top,
+                    0.5 * tread,
+                    hy,
+                    hz=d_hz,
+                    rgba=(0.43 + 0.03 * li, 0.46 + 0.02 * (k % 2), 0.52, 1.0),
+                )
+            add_floor_box(f"l{li}_exit", d_start + 5.0 * tread + 0.60, by, FLOOR_Z_BASE, 0.60, hy, hz=0.25)
+
+    elif tile_id == "gaps_graded":
+        category = "gaps_trenches"
+        # 4 parallel flush-Y dual-gap lanes (widths 10, 14, 18, 22 cm):
+        # extended entry apron [-1.50, 0.00] (0 rear voids even at lx=-0.95 long-approach),
+        # gap 1 [0.00, w], mid pad 0.55 m, gap 2 [0.55+w, 0.55+2w], extended far pad 1.20 m.
+        # Zero border/apron voids; voids exist strictly inside the real frontal trenches!
+        spawn_pos = (cx - 0.18, cy + GRADED_LANE_YS[0], FLOOR_Z_BASE + V3_STAND_ROOT_ABOVE_FLOOR_M)
+        graded_y_boxes = ((-1.975, 0.875), (-0.55, 0.55), (0.55, 0.55), (1.975, 0.875))
+        for li, ((by, hy), gw) in enumerate(zip(graded_y_boxes, GAPS_GRADED_WIDTHS_M, strict=True)):
+            add_floor_box(f"l{li}_apron", -0.75, by, FLOOR_Z_BASE, 0.75, hy, hz=0.25)
+            add_floor_box(
+                f"l{li}_mid",
+                gw + 0.275,
+                by,
+                FLOOR_Z_BASE,
+                0.275,
+                hy,
+                hz=0.25,
+                rgba=(0.46 + 0.03 * li, 0.49, 0.50, 1.0),
+            )
+            add_floor_box(
+                f"l{li}_far",
+                2.0 * gw + 0.55 + 0.60,
+                by,
+                FLOOR_Z_BASE,
+                0.60,
+                hy,
+                hz=0.25,
+                rgba=(0.44 + 0.03 * li, 0.48, 0.52, 1.0),
+            )
+
     else:
         raise ValueError(f"Unknown V3 terrain tile id {tile_id!r}; expected one of {V3_ALL_TILES}")
 
@@ -867,6 +1020,14 @@ def build_v3_arena_model(
             cx, cy = OPEN_ROUGH_FLAT_ARENA_CENTER_XY
         elif tile_id == "micro_lips":
             cx, cy = MICRO_LIPS_ARENA_CENTER_XY
+        elif tile_id == "slopes_graded":
+            cx, cy = SLOPES_GRADED_ARENA_CENTER_XY
+        elif tile_id == "stairs_graded":
+            cx, cy = STAIRS_GRADED_ARENA_CENTER_XY
+        elif tile_id == "gaps_graded":
+            cx, cy = GAPS_GRADED_ARENA_CENTER_XY
+        elif tile_id == "slope_15deg_wide":
+            cx, cy = SLOPE_15DEG_WIDE_ARENA_CENTER_XY
         else:
             col = grid_idx % ARENA_GRID_COLS
             row = grid_idx // ARENA_GRID_COLS

@@ -7,3 +7,5 @@ pub mod policy;
 pub mod types;
 #[cfg(feature = "ui")]
 pub mod ui;
+#[cfg(feature = "ui")]
+pub mod unified_hud;

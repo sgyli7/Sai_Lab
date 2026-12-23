@@ -1,0 +1,65 @@
+{
+  "worker": "v3_r3e_slope15",
+  "tiers": [
+    "L4",
+    "A100",
+    "G4",
+    "T4"
+  ],
+  "max_concurrent": 2,
+  "enable_egl": false,
+  "max_runtime_s": 10800,
+  "poll_s": 30,
+  "assign_timeout_s": 90,
+  "vram_reserve_gb": 2.0,
+  "live_vram_headroom_gb": 1.5,
+  "ram_reserve_gb": 2.0,
+  "launch_stagger_s": 25,
+  "strict_vram": false,
+  "download_checkpoints": true,
+  "mirror_root": "/mnt/s/Works/Sai_Labs",
+  "jobs": [
+    {
+      "name": "standup_v3_r3e_s17",
+      "output_dir": "/home/sai/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v3/standup/standup_v3_r3e_s17",
+      "mirror_output_dir": "/mnt/s/Works/Sai_Labs/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v3/standup/standup_v3_r3e_s17",
+      "min_gpu_mem_gb": 6.5,
+      "min_ram_gb": 4.0,
+      "local_inputs": {
+        "standup_v3_r2b_best_resume.pt": "/home/sai/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v3/standup/standup_v3_r2b/train/best_resume.pt",
+        "gen_r3e_fixtures.py": "/home/sai/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v3/infra/gen_r3e_fixtures.py"
+      },
+      "commands": [
+        "\"$V3_PYTHON\" -u \"$V3_IN/gen_r3e_fixtures.py\"",
+        "cp -f /tmp/standup_fixtures_r3e.json \"$V3_OUT/standup_fixtures_r3e.json\"",
+        "echo \"[COLAB-SIZING] job=standup_v3_r3e_s17 tier=${V3_ACTIVE_TIER:-unknown} num_envs=4096 updates=260 seed=17\"",
+        "\"$V3_PYTHON\" -u -m experiments.goose_v03_ppo.v3.standup.train --output \"$V3_OUT\" --fixtures /tmp/standup_fixtures_r3e.npz --fixture-variant r3e --stage polish --slope-polish --slope15-wide --dual-critic --arch foothold_conv2d --use-symmetry --num-envs 4096 --updates 260 --episode-s 14.0 --lr 6e-5 --init-std 0.042 --min-std 0.015 --critic-warmup 15 --export-interval 20 --init-weights \"$V3_IN/standup_v3_r2b_best_resume.pt\" --seed 17",
+        "if [ -f \"$V3_OUT/actor.onnx\" ]; then \"$V3_PYTHON\" -u -m experiments.goose_v03_ppo.v3.common.ppo_v3 --measure-extero \"$V3_OUT/actor.onnx\" --mode standup --out \"$V3_OUT/extero_sensitivity_final.json\"; fi",
+        "if [ -f \"$V3_OUT/best_actor.onnx\" ]; then \"$V3_PYTHON\" -u -m experiments.goose_v03_ppo.v3.common.ppo_v3 --measure-extero \"$V3_OUT/best_actor.onnx\" --mode standup --out \"$V3_OUT/extero_sensitivity_best.json\"; fi",
+        "\"$V3_PYTHON\" -u -c \"import os, shutil; from pathlib import Path; out = Path(os.environ['V3_OUT']); ub = (out / 'best_actor.onnx').is_file(); so = out / ('best_actor.onnx' if ub else 'actor.onnx'); sp = out / ('best_policy_v3.json' if ub else 'policy_v3.json'); [shutil.copyfile(s, d) for s, d in [(so, out / 'standup_v3.onnx'), (sp, out / 'policy_v3.json')] if s.is_file() and s.resolve() != d.resolve()]; print(f'[PROVISIONAL-CANDIDATE] copied {so.name} -> standup_v3.onnx')\"",
+        "if [ -f \"$V3_OUT/standup_v3.onnx\" ]; then \"$V3_PYTHON\" -u -m experiments.goose_v03_ppo.v3.common.ppo_v3 --measure-extero \"$V3_OUT/standup_v3.onnx\" --mode standup --out \"$V3_OUT/extero_sensitivity.json\"; fi"
+      ]
+    },
+    {
+      "name": "standup_v3_r3e_s42",
+      "output_dir": "/home/sai/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v3/standup/standup_v3_r3e_s42",
+      "mirror_output_dir": "/mnt/s/Works/Sai_Labs/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v3/standup/standup_v3_r3e_s42",
+      "min_gpu_mem_gb": 6.5,
+      "min_ram_gb": 4.0,
+      "local_inputs": {
+        "standup_v3_r3d_best_resume.pt": "/home/sai/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v3/standup/standup_v3_r3d_neutral/best_resume.pt",
+        "gen_r3e_fixtures.py": "/home/sai/Projects/Sai_Lab/Bevy_Sim2Sim/artifacts/goose_v03r3_ppo_v3/infra/gen_r3e_fixtures.py"
+      },
+      "commands": [
+        "\"$V3_PYTHON\" -u \"$V3_IN/gen_r3e_fixtures.py\"",
+        "cp -f /tmp/standup_fixtures_r3e.json \"$V3_OUT/standup_fixtures_r3e.json\"",
+        "echo \"[COLAB-SIZING] job=standup_v3_r3e_s42 tier=${V3_ACTIVE_TIER:-unknown} num_envs=4096 updates=260 seed=42\"",
+        "\"$V3_PYTHON\" -u -m experiments.goose_v03_ppo.v3.standup.train --output \"$V3_OUT\" --fixtures /tmp/standup_fixtures_r3e.npz --fixture-variant r3e --stage polish --slope-polish --slope15-wide --dual-critic --arch foothold_conv2d --use-symmetry --num-envs 4096 --updates 260 --episode-s 14.0 --lr 6e-5 --init-std 0.042 --min-std 0.015 --critic-warmup 15 --export-interval 20 --init-weights \"$V3_IN/standup_v3_r3d_best_resume.pt\" --seed 42",
+        "if [ -f \"$V3_OUT/actor.onnx\" ]; then \"$V3_PYTHON\" -u -m experiments.goose_v03_ppo.v3.common.ppo_v3 --measure-extero \"$V3_OUT/actor.onnx\" --mode standup --out \"$V3_OUT/extero_sensitivity_final.json\"; fi",
+        "if [ -f \"$V3_OUT/best_actor.onnx\" ]; then \"$V3_PYTHON\" -u -m experiments.goose_v03_ppo.v3.common.ppo_v3 --measure-extero \"$V3_OUT/best_actor.onnx\" --mode standup --out \"$V3_OUT/extero_sensitivity_best.json\"; fi",
+        "\"$V3_PYTHON\" -u -c \"import os, shutil; from pathlib import Path; out = Path(os.environ['V3_OUT']); ub = (out / 'best_actor.onnx').is_file(); so = out / ('best_actor.onnx' if ub else 'actor.onnx'); sp = out / ('best_policy_v3.json' if ub else 'policy_v3.json'); [shutil.copyfile(s, d) for s, d in [(so, out / 'standup_v3.onnx'), (sp, out / 'policy_v3.json')] if s.is_file() and s.resolve() != d.resolve()]; print(f'[PROVISIONAL-CANDIDATE] copied {so.name} -> standup_v3.onnx')\"",
+        "if [ -f \"$V3_OUT/standup_v3.onnx\" ]; then \"$V3_PYTHON\" -u -m experiments.goose_v03_ppo.v3.common.ppo_v3 --measure-extero \"$V3_OUT/standup_v3.onnx\" --mode standup --out \"$V3_OUT/extero_sensitivity.json\"; fi"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,80 @@
+{
+  "schema_version": "rua-model-license-manifest-v1",
+  "policy": "Research benchmarking allows CC BY-NC 4.0 weights inside experiments/rua_infra only; commercial/release targets (Bevy_Sim2Sim / Godot_Sim2Sim) must remain Apache-2.0 / MIT only.",
+  "models": [
+    {
+      "id": "RuleSafetyBaseline",
+      "hf_repo": null,
+      "license": "Apache-2.0",
+      "commercial_ok": true,
+      "tier": "local_cpu",
+      "role": "System 1.5 heuristic lower bound (<0.2 ms, state-only)"
+    },
+    {
+      "id": "VegaMLConformalEdge",
+      "hf_repo": null,
+      "license": "Apache-2.0",
+      "commercial_ok": true,
+      "tier": "local_onnx_strix_halo",
+      "role": "System 1.5 dual-camera RGB + 24-D state encoder + split-conformal energy OOD head (<15 ms ONNX)"
+    },
+    {
+      "id": "OpenJev-v5-0.8B",
+      "hf_repo": "AlexWortega/openjev",
+      "subfolder": "qwen3.5-0.8b-nli-v5",
+      "license": "MIT",
+      "commercial_ok": true,
+      "tier": "colab_l4_or_local",
+      "role": "Single-forward cross-encoder tactical router"
+    },
+    {
+      "id": "OpenJev-v5-2B",
+      "hf_repo": "AlexWortega/openjev",
+      "subfolder": "qwen3.5-2b-nli-v5",
+      "license": "MIT",
+      "commercial_ok": true,
+      "tier": "colab_l4",
+      "role": "Single-forward cross-encoder tactical router (2B)"
+    },
+    {
+      "id": "Laya",
+      "hf_repo": "convaiinnovations/laya",
+      "license": "Apache-2.0",
+      "commercial_ok": true,
+      "tier": "colab_l4_or_local",
+      "role": "Non-autoregressive RLCD calibrated decision model"
+    },
+    {
+      "id": "OpenJev-2-35B-A3B",
+      "hf_repo": "openjev/OpenJev-2",
+      "license": "CC BY-NC 4.0",
+      "commercial_ok": false,
+      "tier": "colab_g4_h100_research_only",
+      "role": "Heavyweight 35B-A3B single-readout research comparator (non-commercial)"
+    },
+    {
+      "id": "Clef-2-35B-A3B",
+      "hf_repo": "Cloudflare/clef-2",
+      "license": "Apache-2.0",
+      "commercial_ok": true,
+      "tier": "colab_g4_h100",
+      "role": "35B-A3B multimodal Joint Schema Head tactical judge & soft-label teacher"
+    },
+    {
+      "id": "Qwen3.5-2B-CoT",
+      "hf_repo": "Qwen/Qwen3.5-2B",
+      "license": "Apache-2.0",
+      "commercial_ok": true,
+      "tier": "colab_l4_baseline",
+      "role": "Autoregressive CoT latency/jitter baseline (System 1.5 anti-pattern control)"
+    },
+    {
+      "id": "Qwen4-35B-A3B",
+      "hf_repo": "Qwen/Qwen4-35B-A3B",
+      "license": "Apache-2.0",
+      "commercial_ok": true,
+      "tier": "colab_g4_or_local_gguf",
+      "role": "Layer 3 event-triggered System 2 slow planner (hybrid Gated DeltaNet + QSA)"
+    }
+  ]
+}

@@ -3021,6 +3021,769 @@ def test_locomotion_s15_ep_gate_unblock_crouch_omni_phase_and_protect_steps() ->
     assert hp15["actor_scan_init_scale"] is None
 
 
+def test_locomotion_jolt_polish_r3d(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+    from experiments.goose_v03_ppo.direct_locomotion import preserve_footprint, resting_center
+    from experiments.goose_v03_ppo.v3.common.ppo_v3 import V3PPOConfig, run_v3_ppo_loop
+    from experiments.goose_v03_ppo.v3.locomotion import train as loco_train
+    from experiments.goose_v03_ppo.v3.locomotion.task import (
+        LOCO_KNEE_BEND,
+        TILE_SAFE_BOUNDS,
+        V3LocomotionTask,
+    )
+    from experiments.goose_v03_ppo.v3.terrain_arena import (
+        FLOOR_Z_BASE,
+        GRADED_LANE_YS,
+        STAIRS_GRADED_RISERS_M,
+        V3_GRADED_TRAINING_TILES,
+        V3_TERRAIN_CATEGORIES,
+        V3CPUTerrainWorld,
+    )
+
+    # (a) stairs_graded extended [-1.50, 0.00] apron -> lx=-0.95 has 0/187 void cells across all 4 lanes
+    w_st = V3CPUTerrainWorld(mass="light", tile_id="stairs_graded", hot=False, arena=False, seed=17)
+    q_base = preserve_footprint(w_st.spec, "light", resting_center(w_st.spec, LOCO_KNEE_BEND))
+    for riser, ly in zip(STAIRS_GRADED_RISERS_M, GRADED_LANE_YS, strict=True):
+        q = q_base.copy()
+        q[0], q[1], q[2] = -0.95, ly, FLOOR_Z_BASE + float(q_base[2])
+        q[3:7] = np.array([1.0, 0.0, 0.0, 0.0])
+        w_st.reset(tile_id="stairs_graded", qpos=q, qvel=np.zeros(w_st.model.nv))
+        scan = w_st.query_height_scan(extero_valid=1.0)
+        n_void = int((scan <= -0.90).sum())
+        assert n_void == 0, f"stairs_graded riser={riser} ly={ly} lx=-0.95: expected 0/187 voids, got {n_void}"
+    assert TILE_SAFE_BOUNDS["stairs_graded"][0] <= -1.10
+
+    # (b) CLI parsing & default invariance for --jolt-polish, --schedule, --desired-kl, --export-interval
+    hp_def = loco_train.resolve_locomotion_hparams(loco_train.build_parser().parse_args([]))
+    assert hp_def["jolt_polish"] is False
+    assert hp_def["schedule"] == "fixed"
+    assert hp_def["desired_kl"] == pytest.approx(0.01)
+    assert hp_def["export_interval"] == 100
+
+    jp_args = loco_train.build_parser().parse_args(
+        [
+            "--jolt-polish",
+            "--schedule",
+            "adaptive",
+            "--desired-kl",
+            "0.008",
+            "--export-interval",
+            "50",
+            "--arch",
+            "foothold_conv2d",
+        ]
+    )
+    hp_jp = loco_train.resolve_locomotion_hparams(jp_args)
+    assert hp_jp["jolt_polish"] is True
+    assert hp_jp["schedule"] == "adaptive"
+    assert hp_jp["desired_kl"] == pytest.approx(0.008)
+    assert hp_jp["export_interval"] == 50
+
+    # (c) jolt_polish=True task behavior: lane_level floor, Lane-0 STAND coverage, dense r_stand_flat braking,
+    #     tightened heading_drift deadband (0.12 vs 0.35), and long-approach stairs/gaps spawns
+    all_cats_16 = V3_TERRAIN_CATEGORIES + ("open_rough_flat",) + V3_GRADED_TRAINING_TILES
+
+    def _make_16tile_world(n: int = 512) -> _FakeLocoWorld:
+        w = _FakeLocoWorld(num_envs=n)
+        tiles = [SimpleNamespace(tile_id=c, center_xy=(float(i * 10), 0.0)) for i, c in enumerate(all_cats_16)]
+        w.layout = SimpleNamespace(tiles=tiles, tile_by_id={t.tile_id: t for t in tiles})
+        w.env_corner_id = torch.zeros(n, dtype=torch.long)
+        return w
+
+    w_jp = _make_16tile_world(1024)
+    t_jp = V3LocomotionTask(w_jp, parallel_lanes=True, jolt_polish=True, seed=17)
+    assert float(t_jp.lane_level[1].item()) >= 0.80 - 1e-6
+    assert float(t_jp.lane_level[2].item()) >= 0.75 - 1e-6
+    assert float(t_jp.lane_level[3].item()) >= 0.85 - 1e-6
+    # Verify stairs_graded & gaps_graded long-approach spawns exist and stay inside TILE_SAFE_BOUNDS
+    st_m = t_jp.env_cat_id == t_jp.stairs_graded_cat_idx
+    gp_m = t_jp.env_cat_id == t_jp.gaps_graded_cat_idx
+    assert int(st_m.sum().item()) > 10 and int(gp_m.sum().item()) > 10
+    st_lx = w_jp.qpos[st_m, 0] - t_jp.cat_center_xy[t_jp.stairs_graded_cat_idx, 0]
+    gp_lx = w_jp.qpos[gp_m, 0] - t_jp.cat_center_xy[t_jp.gaps_graded_cat_idx, 0]
+    assert int((st_lx <= -0.42).sum().item()) > 0 and float(st_lx.min().item()) > TILE_SAFE_BOUNDS["stairs_graded"][0]
+    assert int((gp_lx <= -0.42).sum().item()) > 0 and float(gp_lx.min().item()) > TILE_SAFE_BOUNDS["gaps_graded"][0]
+    # Verify floor holds even after curriculum step with zero lane_ema
+    t_jp.lane_ema.zero_()
+    _, _, _, _, _, _ = t_jp.step(torch.zeros((1024, V3_N_JOINTS), dtype=torch.float32))
+    assert float(t_jp.lane_level[1].item()) >= 0.80 - 1e-6
+    assert float(t_jp.lane_level[2].item()) >= 0.75 - 1e-6
+    assert float(t_jp.lane_level[3].item()) >= 0.85 - 1e-6
+
+    # Lane 0 STAND coverage: ~0.30 at age=0, ~0.45 at age>=80
+    t_jp.env_cat_id[:] = t_jp.flat_micro_cat_idx
+    t_jp.virtual_beamdojo_active[:] = False
+    t_jp.age[:] = 0
+    t_jp._sample_command_segments(torch.ones(1024, dtype=torch.bool))
+    st_frac_0 = float(t_jp.in_stand.float().mean().item())
+    t_jp.age[:] = 100
+    t_jp._sample_command_segments(torch.ones(1024, dtype=torch.bool))
+    st_frac_2 = float(t_jp.in_stand.float().mean().item())
+    assert 0.24 <= st_frac_0 <= 0.36, f"Expected ~0.30 Lane-0 stand prob at age=0, got {st_frac_0:.3f}"
+    assert 0.39 <= st_frac_2 <= 0.51, f"Expected ~0.45 Lane-0 stand prob at age>=80, got {st_frac_2:.3f}"
+
+    # Dense r_stand_flat braking: drifting at 0.35 m/s earns strictly lower reward than standing at 0.00 m/s,
+    # and the braking differential under jolt_polish=True is strictly stronger than jolt_polish=False!
+    def _stand_drift_probe(jp_flag: bool, vx_drift: float, anchor_dx: float) -> float:
+        w_p = _make_16tile_world(4)
+        t_p = V3LocomotionTask(w_p, parallel_lanes=True, jolt_polish=jp_flag, seed=17)
+        fm_i = t_p.flat_micro_cat_idx
+        t_p.env_cat_id[:] = fm_i
+        t_p.env_lane_id[:] = 0
+        t_p.in_stand[:] = True
+        t_p.cmd_vel[:] = 0.0
+        t_p.cmd_height_base[:] = 0.326
+        cx_p = float(t_p.cat_center_xy[fm_i, 0].item())
+        w_p.qpos[:, 0] = cx_p + anchor_dx
+        w_p.qpos[:, 1] = 0.0
+        w_p.qpos[:, 2] = FLOOR_Z_BASE + 0.326
+        w_p.qvel[:] = 0.0
+        w_p.qvel[:, 0] = vx_drift
+        w_p.torso_com[:, 0] = cx_p + anchor_dx
+        w_p.torso_com[:, 1] = 0.0
+        w_p.torso_com[:, 2] = FLOOR_Z_BASE + 0.326
+        w_p.torso_rot[:] = torch.eye(3).unsqueeze(0).repeat(4, 1, 1)
+        w_p.raw_height_scan[:] = -0.326
+        w_p.foot_load_sub[:] = 60.0
+        w_p.foot_normal_sub[:] = 60.0
+        t_p.stop_anchor_xy[:, 0] = cx_p
+        t_p.stop_anchor_xy[:, 1] = 0.0
+        t_p.prev_com.copy_(w_p.torso_com)
+        t_p.filtered_vel[:, 0] = vx_drift
+        t_p._refresh_command()
+        _, _, rew_p, _, _, _ = t_p.step(torch.zeros((4, V3_N_JOINTS), dtype=torch.float32))
+        return float(rew_p.mean().item())
+
+    r_still_jp = _stand_drift_probe(True, 0.0, 0.0)
+    r_drift_jp = _stand_drift_probe(True, 0.35, 0.25)
+    r_still_base = _stand_drift_probe(False, 0.0, 0.0)
+    r_drift_base = _stand_drift_probe(False, 0.35, 0.25)
+    assert r_drift_jp < r_still_jp - 3.5, f"Expected strong STAND braking gradient: still={r_still_jp:.3f}, drift={r_drift_jp:.3f}"
+    assert (r_still_jp - r_drift_jp) > (r_still_base - r_drift_base) + 1.5
+
+    # Tightened heading_drift deadband on lane (0.12 under jolt_polish vs 0.35 default):
+    # At yaw_err = 0.30 rad on identical state, jolt_polish penalizes heading_drift (0.18 rad excess) while default has 0.0 excess!
+    def _lane_drift_probe(jp_flag: bool, yaw_rad: float) -> float:
+        w_d = _make_16tile_world(4)
+        t_d = V3LocomotionTask(w_d, parallel_lanes=True, jolt_polish=False, seed=17)
+        t_d.jolt_polish = jp_flag
+        sl_i = t_d.slopes_graded_cat_idx
+        t_d.env_cat_id[:] = sl_i
+        t_d.env_lane_id[:] = 1
+        t_d.in_stand[:] = False
+        t_d.lane_target_yaw[:] = 0.0
+        t_d.lane_side_offset[:] = 0.0
+        t_d.upper_active[:] = False
+        t_d.cmd_vel[:, 0] = 0.45
+        t_d.cmd_vel[:, 1:] = 0.0
+        t_d.cmd_height_base[:] = 0.326
+        t_d.phase[:] = 0.0
+        cx_d = float(t_d.cat_center_xy[sl_i, 0].item())
+        c, s = math.cos(yaw_rad), math.sin(yaw_rad)
+        rot_z = torch.tensor([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]], dtype=torch.float32)
+        w_d.torso_rot[:] = rot_z.unsqueeze(0).repeat(4, 1, 1)
+        w_d.qpos[:, 0] = cx_d
+        w_d.qpos[:, 1] = 0.0
+        w_d.qpos[:, 2] = FLOOR_Z_BASE + 0.326
+        w_d.qvel[:] = 0.0
+        w_d.qvel[:, 0] = 0.45 * c
+        w_d.qvel[:, 1] = 0.45 * s
+        w_d.torso_com[:, 0] = cx_d
+        w_d.torso_com[:, 1] = 0.0
+        w_d.torso_com[:, 2] = FLOOR_Z_BASE + 0.326
+        w_d.raw_height_scan[:] = -0.326
+        t_d.prev_com.copy_(w_d.torso_com)
+        t_d.prev_com[:, 0] -= 0.45 * c * 0.020
+        t_d.prev_com[:, 1] -= 0.45 * s * 0.020
+        hist_k = torch.tensor([-(10 - k) * 0.45 * 0.020 for k in range(t_d.com_xy_hist.shape[1])], dtype=torch.float32)
+        t_d.com_xy_hist[:, :, 0] = cx_d + (hist_k * c).unsqueeze(0)
+        t_d.com_xy_hist[:, :, 1] = (hist_k * s).unsqueeze(0)
+        t_d.filtered_vel[:, 0] = 0.45
+        t_d.filtered_vel[:, 1:] = 0.0
+        t_d._refresh_command()
+        _, _, rew_d, _, _, _ = t_d.step(torch.zeros((4, V3_N_JOINTS), dtype=torch.float32))
+        return float(rew_d.mean().item())
+
+    diff_jp = _lane_drift_probe(True, 0.0) - _lane_drift_probe(True, 0.30)
+    diff_base = _lane_drift_probe(False, 0.0) - _lane_drift_probe(False, 0.30)
+    assert diff_jp > diff_base + 0.15, f"Expected tighter 0.12 rad lane drift penalty: diff_jp={diff_jp:.4f}, diff_base={diff_base:.4f}"
+
+    # (d) schedule="adaptive" + critic_warmup LR protection + checkpoints/actor_u{update:04d}.onnx second-half export copy
+    w_ppo = _make_16tile_world(8)
+    t_ppo = V3LocomotionTask(w_ppo, parallel_lanes=True, jolt_polish=True, seed=17)
+    out_dir = tmp_path / "loco_adaptive_smoke"
+    cfg_ad = V3PPOConfig(
+        total_updates=4,
+        horizon=4,
+        device="cpu",
+        skill="locomotion",
+        arch="foothold_conv2d",
+        hidden_dims=(64, 32),
+        init_std=0.06,
+        min_std=0.02,
+        max_std=0.14,
+        learning_rate=1.0e-4,
+        schedule="adaptive",
+        desired_kl=0.01,
+        num_learning_epochs=2,
+        num_mini_batches=2,
+        checkpoint_interval=2,
+        export_interval=2,
+        critic_warmup_updates=1,
+        watchdog_enabled=False,
+        use_amp=False,
+    )
+    res_ad = run_v3_ppo_loop(
+        t_ppo,
+        t_ppo.actions,
+        out_dir,
+        cfg_ad,
+        metadata={
+            "jolt_polish": True,
+            "schedule": "adaptive",
+            "desired_kl": 0.01,
+            "export_interval": 2,
+        },
+    )
+    assert res_ad["last_update"] == 4
+    rcfg = json.loads((out_dir / "run_config.json").read_text(encoding="utf-8"))
+    assert rcfg["jolt_polish"] is True
+    assert rcfg["schedule"] == "adaptive"
+    assert rcfg["desired_kl"] == pytest.approx(0.01)
+    assert rcfg["export_interval"] == 2
+    assert rcfg["config"]["schedule"] == "adaptive"
+    # Second-half checkpoints (update >= total_updates // 2 == 2) MUST be copied cleanly to checkpoints/actor_u*.onnx
+    assert (out_dir / "checkpoints" / "actor_u0002.onnx").is_file()
+    assert (out_dir / "checkpoints" / "actor_u0004.onnx").is_file()
+    assert not (out_dir / "checkpoints" / "actor_u0001.onnx").is_file()
+    # Verify warmup update 1 kept lr == 1.0e-4 (no critic-warmup KL corruption)
+    rows = [json.loads(line) for line in (out_dir / "training.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert rows[0]["learning_rate"] == pytest.approx(1.0e-4, rel=1e-6)
+    assert all(math.isfinite(r["learning_rate"]) and 1e-5 <= r["learning_rate"] <= 1e-2 for r in rows)
+
+
+def test_locomotion_multi_lane_teacher_dagger(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+    from experiments.goose_v03_ppo.v3.common.ppo_v3 import (
+        MultiLaneV3Teacher,
+        V3FootholdPerceptiveActor,
+        V3PPOConfig,
+        V3PerceptiveConvActor,
+        build_v3_ppo,
+        run_v3_ppo_loop,
+    )
+    from experiments.goose_v03_ppo.v3.locomotion import train as loco_train
+    from experiments.goose_v03_ppo.v3.locomotion.task import (
+        V3LocomotionTask,
+        locomotion_symmetry_augment,
+    )
+    from experiments.goose_v03_ppo.v3.terrain_arena import (
+        V3_GRADED_TRAINING_TILES,
+        V3_TERRAIN_CATEGORIES,
+    )
+
+    all_cats_16 = V3_TERRAIN_CATEGORIES + ("open_rough_flat",) + V3_GRADED_TRAINING_TILES
+
+    def _make_16tile_world(n: int = 16) -> _FakeLocoWorld:
+        w = _FakeLocoWorld(num_envs=n)
+        tiles = [SimpleNamespace(tile_id=c, center_xy=(float(i * 10), 0.0)) for i, c in enumerate(all_cats_16)]
+        w.layout = SimpleNamespace(tiles=tiles, tile_by_id={t.tile_id: t for t in tiles})
+        w.env_corner_id = torch.zeros(n, dtype=torch.long)
+        return w
+
+    w_ref = _make_16tile_world(16)
+    t_ref = V3LocomotionTask(w_ref, parallel_lanes=True, include_teacher_obs=True, seed=17)
+    sample_obs = t_ref.observe()
+
+    # Build 4 distinct specialist teacher checkpoints:
+    # T0: perceptive_conv2d (like walk_v3_s15), T1/T2/T3: foothold_conv2d (like r3b/r3c/r3d),
+    # each with a distinct constant output bias (+0.10, +0.25, -0.30, +0.45) so routing is verified bit-exact!
+    specs = (
+        ("t0_flat_s15.pt", "perceptive_conv2d", 0.10),
+        ("t1_slope_r3b.pt", "foothold_conv2d", 0.25),
+        ("t2_stair_r3c.pt", "foothold_conv2d", -0.30),
+        ("t3_gap_r3d.pt", "foothold_conv2d", 0.45),
+    )
+    ckpt_paths: list[Path] = []
+    for fname, arch_name, bias_val in specs:
+        cfg_t = V3PPOConfig(
+            total_updates=1,
+            horizon=4,
+            device="cpu",
+            skill="locomotion",
+            arch=arch_name,
+            hidden_dims=(64, 32),
+            init_std=0.05,
+            min_std=0.02,
+            max_std=0.14,
+            use_amp=False,
+        )
+        ppo_t = build_v3_ppo(None, cfg_t, sample_obs)
+        # Zero tail weights & set exact bias so actor deterministic mean == bias_val everywhere!
+        tail = [m for m in ppo_t.actor.mlp.modules() if isinstance(m, torch.nn.Linear)][-1]
+        with torch.no_grad():
+            tail.weight.zero_()
+            tail.bias.fill_(bias_val)
+        p_out = tmp_path / fname
+        torch.save({"ppo": ppo_t.save(), "config": {"arch": arch_name, "hidden_dims": [64, 32], "activation": "elu", "obs_normalization": True}}, p_out)
+        ckpt_paths.append(p_out)
+
+    fallback_cfg = V3PPOConfig(
+        total_updates=2,
+        horizon=4,
+        device="cpu",
+        skill="locomotion",
+        arch="foothold_conv2d",
+        hidden_dims=(64, 32),
+        init_std=0.05,
+        min_std=0.02,
+        max_std=0.14,
+        use_amp=False,
+    )
+
+    # (a) Mixed-arch routing (perceptive_conv2d T0 + foothold_conv2d T1-T3), deduplication, & eval() freeze
+    mt = MultiLaneV3Teacher(tuple(ckpt_paths), sample_obs, fallback_cfg, device="cpu")
+    assert len(mt.teachers) == 4
+    assert isinstance(mt.teachers[0], V3PerceptiveConvActor)
+    assert all(isinstance(mt.teachers[i], V3FootholdPerceptiveActor) for i in (1, 2, 3))
+    # Verify .train(True) keeps all sub-teachers strictly in eval() with requires_grad=False
+    mt.train(True)
+    assert all((not m.training) for m in mt.teachers)
+    assert all((not p.requires_grad) for p in mt.parameters())
+
+    # Deduplication check: sharing T1 across lanes 1 and 3 loads ONLY 3 modules!
+    mt_dedup = MultiLaneV3Teacher((ckpt_paths[0], ckpt_paths[1], ckpt_paths[2], ckpt_paths[1]), sample_obs, fallback_cfg, device="cpu")
+    assert len(mt_dedup.teachers) == 3
+    assert mt_dedup.lane_to_module_idx == (0, 1, 2, 1)
+
+    # Exact lane routing on batch of 8 rows covering lanes [0,1,2,3,0,1,2,3]
+    lanes_test = torch.tensor([[0], [1], [2], [3], [0], [1], [2], [3]], dtype=torch.long)
+    td_test = TensorDict(
+        {"actor": sample_obs["teacher_actor"][:8], "teacher_lane": lanes_test},
+        batch_size=[8],
+    )
+    preds = mt(td_test, stochastic_output=False)
+    assert preds.shape == (8, V3_N_JOINTS)
+    for row_i, expected_b in enumerate((0.10, 0.25, -0.30, 0.45, 0.10, 0.25, -0.30, 0.45)):
+        assert torch.allclose(preds[row_i], torch.full((V3_N_JOINTS,), expected_b), atol=1e-5)
+
+    # (b) V3LocomotionTask teacher_lane (in_stand -> 0 override) + locomotion_symmetry_augment preservation
+    t_ref.env_lane_id[:] = torch.tensor([0, 1, 2, 3] * 4, dtype=torch.long)
+    t_ref.in_stand[:] = False
+    t_ref.in_stand[1] = True  # Lane 1 env standing -> MUST route to teacher 0!
+    t_ref.in_stand[2] = True  # Lane 2 env standing -> MUST route to teacher 0!
+    t_ref.in_stand[3] = True  # Lane 3 env standing -> MUST route to teacher 0!
+    obs_tl = t_ref.observe()
+    assert "teacher_lane" in obs_tl.keys()
+    assert obs_tl["teacher_lane"].shape == (16, 1) and obs_tl["teacher_lane"].dtype == torch.long
+    expected_tl = [0, 0, 0, 0, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3]
+    assert obs_tl["teacher_lane"].squeeze(-1).tolist() == expected_tl
+
+    aug_obs, aug_act = locomotion_symmetry_augment(obs=obs_tl, actions=torch.zeros((16, V3_N_JOINTS)))
+    assert isinstance(aug_obs, TensorDict) and "teacher_lane" in aug_obs.keys()
+    assert aug_obs["teacher_lane"].shape == (32, 1) and aug_obs["teacher_lane"].dtype == torch.long
+    assert aug_obs["teacher_lane"].squeeze(-1).tolist() == expected_tl + expected_tl
+    assert aug_act is not None and aug_act.shape == (32, V3_N_JOINTS)
+
+    # (c) CLI parsing & validation for --multi-teacher-ckpts + DAgger overrides on legacy stage
+    csv_ckpts = ",".join(str(p) for p in ckpt_paths)
+    args_mt = loco_train.build_parser().parse_args(
+        [
+            "--pipeline-stage",
+            "legacy",
+            "--arch",
+            "foothold_conv2d",
+            "--multi-teacher-ckpts",
+            csv_ckpts,
+            "--dagger-coef-start",
+            "1.5",
+            "--dagger-coef-end",
+            "0.2",
+            "--dagger-decay-updates",
+            "150",
+        ]
+    )
+    hp_mt = loco_train.resolve_locomotion_hparams(args_mt)
+    assert hp_mt["include_teacher_obs"] is True
+    assert hp_mt["multi_teacher_ckpt_paths"] == tuple(str(p) for p in ckpt_paths)
+    assert hp_mt["dagger_coef_start"] == pytest.approx(1.5)
+    assert hp_mt["dagger_coef_end"] == pytest.approx(0.2)
+    assert hp_mt["dagger_decay_updates"] == 150
+    with pytest.raises(ValueError):
+        loco_train.parse_multi_teacher_ckpts("a.pt,b.pt,c.pt")
+    with pytest.raises(ValueError):
+        loco_train.parse_multi_teacher_ckpts("a.pt,,c.pt,d.pt")
+
+    # (d) 2-update CPU PPO+DAgger smoke run with multi_teacher_ckpt_paths + symmetry
+    w_smoke = _make_16tile_world(8)
+    t_smoke = V3LocomotionTask(w_smoke, parallel_lanes=True, include_teacher_obs=True, jolt_polish=True, seed=17)
+    out_dir = tmp_path / "loco_multi_teacher_smoke"
+    cfg_smoke = V3PPOConfig(
+        total_updates=2,
+        horizon=4,
+        device="cpu",
+        skill="locomotion",
+        arch="foothold_conv2d",
+        hidden_dims=(64, 32),
+        init_std=0.05,
+        min_std=0.02,
+        max_std=0.14,
+        learning_rate=1.0e-4,
+        schedule="adaptive",
+        desired_kl=0.008,
+        multi_teacher_ckpt_paths=tuple(str(p) for p in ckpt_paths),
+        dagger_coef_start=1.5,
+        dagger_coef_end=0.0,
+        dagger_decay_updates=2,
+        use_symmetry=True,
+        symmetry_mirror_loss_coeff=0.20,
+        num_learning_epochs=2,
+        num_mini_batches=2,
+        checkpoint_interval=1,
+        export_interval=1,
+        watchdog_enabled=False,
+        use_amp=False,
+    )
+    res_mt = run_v3_ppo_loop(
+        t_smoke,
+        t_smoke.actions,
+        out_dir,
+        cfg_smoke,
+        symmetry_fn=locomotion_symmetry_augment,
+        metadata={"multi_teacher_ckpt_paths": [str(p) for p in ckpt_paths]},
+    )
+    assert res_mt["last_update"] == 2
+    rows = [json.loads(line) for line in (out_dir / "training.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert len(rows) == 2
+    assert rows[0]["dagger_coef"] == pytest.approx(1.5)
+    assert rows[1]["dagger_coef"] == pytest.approx(0.75)
+    for r in rows:
+        assert "dagger" in r["losses"] and math.isfinite(r["losses"]["dagger"]) and r["losses"]["dagger"] > 0.0
+    assert (out_dir / "checkpoints" / "actor_u0001.onnx").is_file()
+    assert (out_dir / "checkpoints" / "actor_u0002.onnx").is_file()
+    assert res_mt["last_export"]["ort_parity_max_abs_rad"]["overall"] < 2e-5
+
+
+def test_locomotion_r3f_stair_lock_and_dagger_lane_weights(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+    from experiments.goose_v03_ppo.v3.common.ppo_v3 import (
+        V3PPOConfig,
+        build_v3_ppo,
+        run_v3_ppo_loop,
+    )
+    from experiments.goose_v03_ppo.v3.locomotion import train as loco_train
+    from experiments.goose_v03_ppo.v3.locomotion.task import (
+        TILE_SAFE_BOUNDS,
+        V3LocomotionTask,
+        locomotion_symmetry_augment,
+    )
+    from experiments.goose_v03_ppo.v3.terrain_arena import (
+        FLOOR_Z_BASE,
+        GRADED_LANE_YS,
+        STAIRS_GRADED_RISERS_M,
+        V3_GRADED_TRAINING_TILES,
+        V3_TERRAIN_CATEGORIES,
+    )
+
+    # 1. CLI parsing, defaults, normalization & validation for --lane-probs, --dagger-lane-weights, --stair-focus
+    hp_def = loco_train.resolve_locomotion_hparams(loco_train.build_parser().parse_args([]))
+    assert hp_def["lane_probs"] is None
+    assert hp_def["dagger_lane_weights"] is None
+    assert hp_def["stair_focus"] is False
+
+    args_r3f = loco_train.build_parser().parse_args(
+        [
+            "--arch",
+            "foothold_conv2d",
+            "--jolt-polish",
+            "--stair-focus",
+            "--lane-probs",
+            "18,14,48,20",
+            "--dagger-lane-weights",
+            "1.2,1.0,0.0,1.4",
+        ]
+    )
+    hp_r3f = loco_train.resolve_locomotion_hparams(args_r3f)
+    assert hp_r3f["stair_focus"] is True
+    assert hp_r3f["lane_probs"] == pytest.approx((0.18, 0.14, 0.48, 0.20))
+    assert hp_r3f["dagger_lane_weights"] == pytest.approx((1.2, 1.0, 0.0, 1.4))
+
+    for bad_lp in ("0.5,0.5,0.0,0.5", "-0.1,0.5,0.5,0.5", "0.25,0.25,0.5"):
+        with pytest.raises(ValueError):
+            loco_train.parse_lane_probs(bad_lp)
+    for bad_dw in ("0,0,0,0", "-0.1,1,1,1", "1,1,1"):
+        with pytest.raises(ValueError):
+            loco_train.parse_dagger_lane_weights(bad_dw)
+    with pytest.raises(ValueError):
+        V3PPOConfig(dagger_lane_weights=(0.0, 0.0, 0.0, 0.0))
+
+    # 2. V3LocomotionTask(stair_focus=True, lane_probs=(0.18, 0.14, 0.48, 0.20))
+    all_cats_16 = V3_TERRAIN_CATEGORIES + ("open_rough_flat",) + V3_GRADED_TRAINING_TILES
+
+    def _make_16tile_world(n: int = 1024) -> _FakeLocoWorld:
+        w = _FakeLocoWorld(num_envs=n)
+        tiles = [SimpleNamespace(tile_id=c, center_xy=(float(i * 10), 0.0)) for i, c in enumerate(all_cats_16)]
+        w.layout = SimpleNamespace(tiles=tiles, tile_by_id={t.tile_id: t for t in tiles})
+        w.env_corner_id = torch.zeros(n, dtype=torch.long)
+        return w
+
+    w_sf = _make_16tile_world(1024)
+    t_sf = V3LocomotionTask(
+        w_sf,
+        parallel_lanes=True,
+        jolt_polish=True,
+        stair_focus=True,
+        lane_probs=(0.18, 0.14, 0.48, 0.20),
+        include_teacher_obs=True,
+        seed=17,
+    )
+    # jp_floor[2] == 0.95 (init & post-step with zero lane_ema)
+    assert float(t_sf.lane_level[1].item()) >= 0.80 - 1e-6
+    assert float(t_sf.lane_level[2].item()) == pytest.approx(0.95)
+    assert float(t_sf.lane_level[3].item()) >= 0.85 - 1e-6
+
+    # _category_sampling_probs: Lane 2 sum == 0.48, stairs_graded == 80% of Lane 2 (0.384)
+    probs = t_sf._category_sampling_probs()
+    l2_sum = float(probs[t_sf.cat_to_lane == 2].sum().item())
+    sg_prob = float(probs[t_sf.stairs_graded_cat_idx].item())
+    assert l2_sum == pytest.approx(0.48, abs=1e-5)
+    assert sg_prob == pytest.approx(0.48 * 0.80, abs=1e-5)
+
+    # stairs_graded spawns: long-approach, close, AND top-landing (lx in [1.92, 2.58] with exact FLOOR_Z_BASE + 5*riser),
+    # ALL strictly inside TILE_SAFE_BOUNDS["stairs_graded"] = (-1.15, 4.55)
+    sg_m = t_sf.env_cat_id == t_sf.stairs_graded_cat_idx
+    assert int(sg_m.sum().item()) > 200
+    cx_sg = float(t_sf.cat_center_xy[t_sf.stairs_graded_cat_idx, 0].item())
+    cy_sg = float(t_sf.cat_center_xy[t_sf.stairs_graded_cat_idx, 1].item())
+    sg_lx = w_sf.qpos[sg_m, 0] - cx_sg
+    sg_ly = w_sf.qpos[sg_m, 1] - cy_sg
+    sg_z = w_sf.qpos[sg_m, 2]
+    sg_mass = t_sf.env_mass_id[sg_m]
+    assert float(sg_lx.min().item()) > TILE_SAFE_BOUNDS["stairs_graded"][0]
+    assert float(sg_lx.max().item()) < TILE_SAFE_BOUNDS["stairs_graded"][1]
+    assert int((sg_lx <= -0.42).sum().item()) > 50, "Expected ~50% long-approach spawns on stairs_graded"
+    assert int(((sg_lx >= -0.38) & (sg_lx <= -0.12)).sum().item()) > 30, "Expected ~30% close spawns on stairs_graded"
+    top_m = sg_lx >= 1.90
+    assert int(top_m.sum().item()) > 25, "Expected ~20% top-landing descent spawns on stairs_graded"
+    assert float(sg_lx[top_m].min().item()) >= 1.92 - 1e-4
+    assert float(sg_lx[top_m].max().item()) <= 2.58 + 1e-4
+    # Check exact top-landing z == FLOOR_Z_BASE + 5.0 * riser + base_qpos_z for every top-landing env!
+    lane_ys_t = torch.tensor(GRADED_LANE_YS, dtype=torch.float32)
+    risers_t = torch.tensor(STAIRS_GRADED_RISERS_M, dtype=torch.float32)
+    top_sub_idx = (sg_ly[top_m].unsqueeze(-1) - lane_ys_t.unsqueeze(0)).abs().argmin(dim=-1)
+    exp_top_z = FLOOR_Z_BASE + 5.0 * risers_t[top_sub_idx] + t_sf.base_qpos_by_mass[sg_mass[top_m], 2]
+    assert torch.allclose(sg_z[top_m], exp_top_z, atol=1e-5)
+
+    # Lane 2 non-stand cmd_vx strictly in [0.32, 0.48]
+    l2_move = (t_sf.env_lane_id == 2) & (~t_sf.in_stand)
+    assert int(l2_move.sum().item()) > 100
+    assert float(t_sf.cmd_vel[l2_move, 0].min().item()) >= 0.32 - 1e-5
+    assert float(t_sf.cmd_vel[l2_move, 0].max().item()) <= 0.48 + 1e-5
+
+    # Floor persists after step() with zero lane_ema
+    t_sf.lane_ema.zero_()
+    _, _, _, _, _, _ = t_sf.step(torch.zeros((1024, V3_N_JOINTS), dtype=torch.float32))
+    assert float(t_sf.lane_level[2].item()) >= 0.95 - 1e-6
+
+    # 3. Exact zero-gradient & invariance check for dagger_lane_weights=(1.2, 1.0, 0.0, 1.4)
+    w_small = _make_16tile_world(8)
+    t_small = V3LocomotionTask(w_small, parallel_lanes=True, include_teacher_obs=True, seed=17)
+    obs_s = t_small.observe()
+
+    def _make_teacher_ckpt(path: Path, arch_name: str, bias_val: float) -> Path:
+        cfg_t = V3PPOConfig(
+            total_updates=1,
+            horizon=4,
+            device="cpu",
+            skill="locomotion",
+            arch=arch_name,
+            hidden_dims=(64, 32),
+            init_std=0.05,
+            min_std=0.02,
+            max_std=0.14,
+            use_amp=False,
+        )
+        ppo_t = build_v3_ppo(None, cfg_t, obs_s)
+        tail = [m for m in ppo_t.actor.mlp.modules() if isinstance(m, torch.nn.Linear)][-1]
+        with torch.no_grad():
+            tail.weight.zero_()
+            tail.bias.fill_(bias_val)
+        torch.save(
+            {"ppo": ppo_t.save(), "config": {"arch": arch_name, "hidden_dims": [64, 32], "activation": "elu", "obs_normalization": True}},
+            path,
+        )
+        return path
+
+    p0 = _make_teacher_ckpt(tmp_path / "t0.pt", "perceptive_conv2d", 0.15)
+    p1 = _make_teacher_ckpt(tmp_path / "t1.pt", "foothold_conv2d", -0.20)
+    p2_a = _make_teacher_ckpt(tmp_path / "t2_a.pt", "foothold_conv2d", -0.90)
+    p2_b = _make_teacher_ckpt(tmp_path / "t2_b.pt", "foothold_conv2d", +8.50)
+    p3 = _make_teacher_ckpt(tmp_path / "t3.pt", "foothold_conv2d", 0.35)
+
+    # Direct autograd check: s_mean_cmp with requires_grad=True -> Lane 2 grad is EXACT 0.0, Lanes 0/1/3 non-zero!
+    s_mean_probe = torch.zeros((4, V3_N_JOINTS), dtype=torch.float32, requires_grad=True)
+    t_mean_probe = torch.tensor(
+        [[0.15] * V3_N_JOINTS, [-0.20] * V3_N_JOINTS, [-0.90] * V3_N_JOINTS, [0.35] * V3_N_JOINTS],
+        dtype=torch.float32,
+    )
+    dlw_t = torch.tensor((1.2, 1.0, 0.0, 1.4), dtype=torch.float32)
+    lanes_p = torch.tensor([0, 1, 2, 3], dtype=torch.long)
+    d_loss_probe = ((s_mean_probe - t_mean_probe).pow(2).mean(dim=-1) * dlw_t[lanes_p]).mean()
+    d_loss_probe.backward()
+    assert s_mean_probe.grad is not None
+    assert float(s_mean_probe.grad[2].abs().max().item()) == 0.0
+    assert float(s_mean_probe.grad[0].abs().max().item()) > 0.0
+    assert float(s_mean_probe.grad[1].abs().max().item()) > 0.0
+    assert float(s_mean_probe.grad[3].abs().max().item()) > 0.0
+
+    # End-to-end _V3ExtendedPPO.update() check:
+    # (i) Lane-2-only rollout yields exact 0.0 dagger loss;
+    # (ii) Mixed-lane rollout gives IDENTICAL dagger loss whether T2 bias is -0.90 or +8.50!
+    def _run_one_update_dagger(t2_ckpt: Path, lane_ids: list[int]) -> float:
+        torch.manual_seed(123)
+        cfg_u = V3PPOConfig(
+            total_updates=1,
+            horizon=2,
+            device="cpu",
+            skill="locomotion",
+            arch="foothold_conv2d",
+            hidden_dims=(64, 32),
+            init_std=0.05,
+            min_std=0.02,
+            max_std=0.14,
+            multi_teacher_ckpt_paths=(str(p0), str(p1), str(t2_ckpt), str(p3)),
+            dagger_lane_weights=(1.2, 1.0, 0.0, 1.4),
+            dagger_coef_start=1.0,
+            dagger_coef_end=1.0,
+            num_learning_epochs=1,
+            num_mini_batches=1,
+            use_amp=False,
+        )
+        obs_u = obs_s.clone()
+        obs_u["teacher_lane"] = torch.tensor(lane_ids, dtype=torch.long).unsqueeze(-1)
+        ppo_u = build_v3_ppo(None, cfg_u, obs_u)
+        with torch.no_grad():
+            for _ in range(2):
+                ppo_u.act(obs_u)
+                ppo_u.process_env_step(obs_u, torch.zeros(8), torch.zeros(8, dtype=torch.bool), {})
+            ppo_u.compute_returns(obs_u)
+        losses_u = ppo_u.update()
+        return float(losses_u["dagger"])
+
+    assert _run_one_update_dagger(p2_a, [2] * 8) == 0.0
+    dag_a = _run_one_update_dagger(p2_a, [0, 1, 2, 3, 0, 1, 2, 3])
+    dag_b = _run_one_update_dagger(p2_b, [0, 1, 2, 3, 0, 1, 2, 3])
+    assert dag_a > 0.0 and dag_a == pytest.approx(dag_b, abs=1e-7)
+
+    # 4. 2-update CPU PPO + weighted DAgger smoke with stair_focus=True & dagger_lane_weights=(1.2, 1.0, 0.0, 1.4)
+    w_sm = _make_16tile_world(8)
+    t_sm = V3LocomotionTask(
+        w_sm,
+        parallel_lanes=True,
+        jolt_polish=True,
+        stair_focus=True,
+        lane_probs=(0.18, 0.14, 0.48, 0.20),
+        include_teacher_obs=True,
+        seed=17,
+    )
+    out_dir = tmp_path / "loco_r3f_smoke"
+    cfg_sm = V3PPOConfig(
+        total_updates=2,
+        horizon=4,
+        device="cpu",
+        skill="locomotion",
+        arch="foothold_conv2d",
+        hidden_dims=(64, 32),
+        init_std=0.05,
+        min_std=0.02,
+        max_std=0.14,
+        learning_rate=5.0e-5,
+        schedule="fixed",
+        multi_teacher_ckpt_paths=(str(p0), str(p1), str(p2_a), str(p3)),
+        dagger_lane_weights=(1.2, 1.0, 0.0, 1.4),
+        dagger_coef_start=1.2,
+        dagger_coef_end=0.6,
+        dagger_decay_updates=2,
+        use_symmetry=True,
+        symmetry_mirror_loss_coeff=0.20,
+        num_learning_epochs=2,
+        num_mini_batches=2,
+        checkpoint_interval=2,
+        export_interval=2,
+        watchdog_enabled=False,
+        use_amp=False,
+    )
+    res_sm = run_v3_ppo_loop(
+        t_sm,
+        t_sm.actions,
+        out_dir,
+        cfg_sm,
+        symmetry_fn=locomotion_symmetry_augment,
+        metadata={
+            "stair_focus": True,
+            "lane_probs": [0.18, 0.14, 0.48, 0.20],
+            "dagger_lane_weights": [1.2, 1.0, 0.0, 1.4],
+        },
+    )
+    assert res_sm["last_update"] == 2
+    rows = [json.loads(line) for line in (out_dir / "training.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert all("dagger" in r["losses"] and math.isfinite(r["losses"]["dagger"]) and r["losses"]["dagger"] >= 0.0 for r in rows)
+    assert res_sm["last_export"]["ort_parity_max_abs_rad"]["overall"] < 2e-5
+
+
+def test_slope_static_stand_spawns_and_stair_descent_mix() -> None:
+    from experiments.goose_v03_ppo.v3.locomotion.task import (
+        LOCO_NOMINAL_COM_H,
+        V3LocomotionTask,
+    )
+    from experiments.goose_v03_ppo.v3.terrain_arena import (
+        V3_GRADED_TRAINING_TILES,
+        V3_TERRAIN_CATEGORIES,
+    )
+
+    all_cats_16 = V3_TERRAIN_CATEGORIES + ("open_rough_flat",) + V3_GRADED_TRAINING_TILES
+    n = 2048
+    w = _FakeLocoWorld(num_envs=n)
+    tiles = [SimpleNamespace(tile_id=c, center_xy=(float(i * 10), 0.0)) for i, c in enumerate(all_cats_16)]
+    w.layout = SimpleNamespace(tiles=tiles, tile_by_id={t.tile_id: t for t in tiles})
+    w.env_corner_id = torch.zeros(n, dtype=torch.long)
+
+    task = V3LocomotionTask(
+        w,
+        parallel_lanes=True,
+        jolt_polish=True,
+        stair_focus=True,
+        lane_probs=(0.18, 0.14, 0.48, 0.20),
+        include_teacher_obs=True,
+        seed=42,
+    )
+    # Sample many resets to verify slopes_graded static-stand spawns
+    ss_count = 0
+    yaw_vals: list[float] = []
+    for _ in range(4):
+        task.reset(torch.ones(n, dtype=torch.bool))
+        ss = task.slope_static_stand
+        cnt = int(ss.sum().item())
+        if cnt > 0:
+            ss_count += cnt
+            assert bool((task.env_cat_id[ss] == task.slopes_graded_cat_idx).all())
+            assert bool(task.in_stand[ss].all())
+            assert float(task.cmd_vel[ss].abs().max().item()) == 0.0
+            assert torch.allclose(task.cmd_height_base[ss], torch.full((cnt,), LOCO_NOMINAL_COM_H))
+            cx = task.cat_center_xy[task.slopes_graded_cat_idx, 0]
+            lx = w.qpos[ss, 0] - cx
+            assert float(lx.min().item()) >= 0.30 and float(lx.max().item()) <= 1.10
+            q = w.qpos[ss, 3:7]
+            yaws = torch.atan2(2.0 * (q[:, 0] * q[:, 3] + q[:, 1] * q[:, 2]), 1.0 - 2.0 * (q[:, 2] ** 2 + q[:, 3] ** 2))
+            yaw_vals.extend(yaws.tolist())
+    assert ss_count >= 40, f"expected >=40 slope_static_stand spawns, got {ss_count}"
+    yaw_arr = np.asarray(yaw_vals, dtype=np.float64)
+    assert float(yaw_arr.min()) < -1.5 and float(yaw_arr.max()) > 1.5, "expected wide yaw coverage"
+
+
+
+
+
 
 
 
